@@ -1,0 +1,256 @@
+// Fixed, version-checked spike probe for the process-manager capture gate.
+//
+// Placeholders are numeric literals rendered by run.py after validation:
+//   __PID__                  target PID (0 = no process filter)
+//   __CGROUP_ID__            target cgroup v2 ID (0 = no cgroup filter)
+//   __LOCAL_PORT__           target local port (0 = no local-port filter)
+//   __NETNS_INODE__          target netns inum (0 = no netns filter)
+//   __PROTO__                0 = TCP+UDP, 1 = TCP only, 2 = UDP only
+//   __REMOTE_ADDR_FILTER__   0 = any remote IPv4, 1 = require __REMOTE_ADDR_RAW__
+//   __REMOTE_ADDR_RAW__      IPv4 address packed as a native-endian u32
+//   __REMOTE_PORT__          remote port in host byte order (0 = no filter)
+//
+// Output records:
+//   PM_EVT|v1|<nsecs>|<pid>|<proto>|<dir>|<local>|<lport>|<remote>|<rport>|<bytes>|<cgroup>|<netns>
+//   PM_UNSUP|v1|<nsecs>|<pid>|<proto>|<dir>|<bytes>|<cgroup>|<netns>|<family>
+//
+// Byte semantics: socket application bytes returned by the kernel data-path
+// calls. tcp_sendmsg/udp_sendmsg return bytes accepted from the application;
+// tcp_recvmsg/udp_recvmsg return bytes copied to the application;
+// tcp_splice_read returns bytes moved from the socket receive queue by splice.
+// No packet payload is read or emitted.
+
+BEGIN { printf("READY\n"); }
+
+// --- TCP send ---
+kprobe:tcp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_send_sk[tid] = arg0;
+    }
+  }
+}
+kretprobe:tcp_sendmsg
+{
+  if (@tcp_send_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_send_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport = bswap($sk->__sk_common.skc_dport);
+        if ((__REMOTE_ADDR_FILTER__ == 0 || $raddr_raw == __REMOTE_ADDR_RAW__) &&
+            (__REMOTE_PORT__ == 0 || $rport == __REMOTE_PORT__)) {
+          printf("PM_EVT|v1|%llu|%d|tcp|sent|%s|%d|%s|%d|%lld|%llu|%u\n",
+            nsecs, pid,
+            ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+            ntop($raddr_raw), $rport,
+            $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+        }
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|sent|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_send_sk[tid]);
+  }
+}
+
+// --- TCP receive ---
+kprobe:tcp_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_recv_sk[tid] = arg0;
+    }
+  }
+}
+kretprobe:tcp_recvmsg
+{
+  if (@tcp_recv_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_recv_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport = bswap($sk->__sk_common.skc_dport);
+        if ((__REMOTE_ADDR_FILTER__ == 0 || $raddr_raw == __REMOTE_ADDR_RAW__) &&
+            (__REMOTE_PORT__ == 0 || $rport == __REMOTE_PORT__)) {
+          printf("PM_EVT|v1|%llu|%d|tcp|recv|%s|%d|%s|%d|%lld|%llu|%u\n",
+            nsecs, pid,
+            ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+            ntop($raddr_raw), $rport,
+            $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+        }
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_recv_sk[tid]);
+  }
+}
+
+// --- TCP splice receive (zero-copy applications such as rootless port forwarders) ---
+kprobe:tcp_splice_read
+{
+  $sk = (struct sock *)((struct socket *)arg0)->sk;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_splice_sk[tid] = (uint64)$sk;
+    }
+  }
+}
+kretprobe:tcp_splice_read
+{
+  if (@tcp_splice_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_splice_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport = bswap($sk->__sk_common.skc_dport);
+        if ((__REMOTE_ADDR_FILTER__ == 0 || $raddr_raw == __REMOTE_ADDR_RAW__) &&
+            (__REMOTE_PORT__ == 0 || $rport == __REMOTE_PORT__)) {
+          printf("PM_EVT|v1|%llu|%d|tcp|recv|%s|%d|%s|%d|%lld|%llu|%u\n",
+            nsecs, pid,
+            ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+            ntop($raddr_raw), $rport,
+            $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+        }
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_splice_sk[tid]);
+  }
+}
+
+// --- UDP send ---
+kprobe:udp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp_send_sk[tid] = arg0;
+      @udp_send_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udp_sendmsg
+{
+  if (@udp_send_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp_send_sk[tid];
+      $msg = (struct msghdr *)@udp_send_msg[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name = (struct sockaddr_in *)$msg->msg_name;
+          if ($name->sin_family == 2) {
+            $raddr_raw = $name->sin_addr.s_addr;
+            $rport_raw = $name->sin_port;
+          }
+        }
+        $rport = bswap($rport_raw);
+        if ((__REMOTE_ADDR_FILTER__ == 0 || $raddr_raw == __REMOTE_ADDR_RAW__) &&
+            (__REMOTE_PORT__ == 0 || $rport == __REMOTE_PORT__)) {
+          printf("PM_EVT|v1|%llu|%d|udp|sent|%s|%d|%s|%d|%lld|%llu|%u\n",
+            nsecs, pid,
+            ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+            ntop($raddr_raw), $rport,
+            $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+        }
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|sent|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@udp_send_sk[tid]);
+    delete(@udp_send_msg[tid]);
+  }
+}
+
+// --- UDP receive ---
+kprobe:udp_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp_recv_sk[tid] = arg0;
+      @udp_recv_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udp_recvmsg
+{
+  if (@udp_recv_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp_recv_sk[tid];
+      $msg = (struct msghdr *)@udp_recv_msg[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name = (struct sockaddr_in *)$msg->msg_name;
+          if ($name->sin_family == 2) {
+            $raddr_raw = $name->sin_addr.s_addr;
+            $rport_raw = $name->sin_port;
+          }
+        }
+        $rport = bswap($rport_raw);
+        if ((__REMOTE_ADDR_FILTER__ == 0 || $raddr_raw == __REMOTE_ADDR_RAW__) &&
+            (__REMOTE_PORT__ == 0 || $rport == __REMOTE_PORT__)) {
+          printf("PM_EVT|v1|%llu|%d|udp|recv|%s|%d|%s|%d|%lld|%llu|%u\n",
+            nsecs, pid,
+            ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+            ntop($raddr_raw), $rport,
+            $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+        }
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@udp_recv_sk[tid]);
+    delete(@udp_recv_msg[tid]);
+  }
+}
+
+END
+{
+  clear(@tcp_send_sk);
+  clear(@tcp_recv_sk);
+  clear(@tcp_splice_sk);
+  clear(@udp_send_sk);
+  clear(@udp_send_msg);
+  clear(@udp_recv_sk);
+  clear(@udp_recv_msg);
+}
