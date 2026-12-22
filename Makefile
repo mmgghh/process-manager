@@ -1,0 +1,31 @@
+GO ?= go
+VERSION ?= dev
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+MODULE := github.com/mmgghh/process-manager
+BINARY := dist/process-manager
+LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT)
+
+.PHONY: build test race lint vendor package clean
+
+build:
+	@mkdir -p dist
+	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/process-manager
+
+test:
+	$(GO) test ./...
+
+race:
+	$(GO) test -race ./...
+
+lint:
+	@unformatted="$$(gofmt -l .)"; if [ -n "$$unformatted" ]; then echo "gofmt needed:"; echo "$$unformatted"; exit 1; fi
+	$(GO) vet ./...
+
+vendor:
+	$(GO) mod vendor
+
+package: build
+	@echo "release packaging is implemented in a later phase"
+
+clean:
+	rm -rf dist

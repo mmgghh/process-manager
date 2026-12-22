@@ -1,2 +1,14 @@
 # Local-only planning and design notes
 /docs/local_docs/
+
+# Build and release outputs
+/dist/
+/vendor/
+
+# Editor and OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
