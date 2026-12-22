@@ -1,0 +1,10 @@
+Name:	worker
+State:	S (sleeping)
+Pid:	100
+PPid:	1
+Uid:	1000	1000	1000	1000
+Gid:	1000	1000	1000	1000
+NSpid:	100
+Threads:	4
+VmRSS:	    480 kB
+VmSwap:	     16 kB

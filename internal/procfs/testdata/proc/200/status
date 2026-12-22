@@ -1,0 +1,9 @@
+Name:	web) (worker) name
+State:	S (sleeping)
+Pid:	200
+PPid:	100
+Uid:	1000	1000	1000	1000
+NSpid:	200
+Threads:	2
+VmRSS:	    200 kB
+VmSwap:	      0 kB

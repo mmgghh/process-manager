@@ -77,10 +77,12 @@ type SocketID struct {
 
 // Socket is one row in a socket snapshot.
 type Socket struct {
-	ID     SocketID
-	State  SocketState
-	UID    uint32
-	Owners []ProcessID
+	ID            SocketID
+	State         SocketState
+	UID           uint32
+	Owners        []ProcessID
+	BytesAcked    Reading[uint64] // cumulative tcpi_bytes_acked (TCP only)
+	BytesReceived Reading[uint64] // cumulative tcpi_bytes_received (TCP only)
 }
 
 // SocketSnapshot is a point-in-time socket table.
@@ -100,6 +102,8 @@ type OwnerMap map[SocketID][]ProcessID
 // SocketRate is the estimated per-socket traffic rate. Values are bytes per
 // second over the Reading.Window.
 type SocketRate struct {
+	State    DataState
+	Reason   string
 	Sent     Reading[uint64]
 	Received Reading[uint64]
 	Shared   bool

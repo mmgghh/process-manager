@@ -1,0 +1,10 @@
+Name:	kworker/0:0
+State:	S (sleeping)
+Pid:	300
+PPid:	2
+Uid:	0	0	0	0
+NSpid:	300
+Threads:	1
+VmRSS:	      0 kB
+VmSwap:	      0 kB
+Kthread:	1

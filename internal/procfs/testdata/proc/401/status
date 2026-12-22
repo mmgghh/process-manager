@@ -1,0 +1,9 @@
+Name:	zombie
+State:	Z (zombie)
+Pid:	401
+PPid:	1
+Uid:	1000	1000	1000	1000
+NSpid:	401
+Threads:	1
+VmRSS:	      0 kB
+VmSwap:	      0 kB

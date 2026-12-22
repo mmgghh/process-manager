@@ -74,6 +74,11 @@ const (
 	UnitRelationshipOwner   UnitRelationship = "owner"
 )
 
+const (
+	UnitSourceSystemd = "systemd"
+	UnitSourceCgroup  = "cgroup"
+)
+
 // UnitMembership describes a process's systemd unit relationship.
 type UnitMembership struct {
 	State        DataState
@@ -82,6 +87,7 @@ type UnitMembership struct {
 	UnitType     string
 	Relationship UnitRelationship
 	MainPID      int
+	Source       string
 }
 
 // Process contains the lightweight per-row process fields.
@@ -93,6 +99,8 @@ type Process struct {
 	Args         Reading[[]string]
 	UID          uint32
 	User         string
+	UIDInfo      Reading[uint32]
+	UserInfo     Reading[string]
 	State        ProcessState
 	KernelThread bool
 	StartTime    time.Time
@@ -103,6 +111,10 @@ type Process struct {
 	Swap         Reading[uint64]  // bytes (quick estimate)
 	Unit         UnitMembership
 	ContainerID  string
+	NSpid        []int // full NSpid list from status, outer to inner
+	ContainerPID int   // innermost NSpid when it differs from the host PID
+	RowState     DataState
+	Reason       string
 }
 
 // ProcessSnapshot is one list scan of all visible processes.
@@ -113,6 +125,7 @@ type ProcessSnapshot struct {
 	Age        time.Duration
 	BootID     string
 	Processes  []Process
+	Exited     []Process // last known rows for selected identities that ended
 }
 
 // ProcessDetail contains on-demand fields for one pinned process.
@@ -124,6 +137,7 @@ type ProcessDetail struct {
 	Process    Process
 	PSS        Reading[uint64] // bytes
 	PSSSwap    Reading[uint64] // bytes
+	SmapsSwap  Reading[uint64] // bytes from smaps_rollup
 }
 
 // Thread is one task entry in a process thread list.
