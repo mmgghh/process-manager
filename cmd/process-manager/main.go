@@ -2,12 +2,17 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"syscall"
 	"unsafe"
 
 	"github.com/mmgghh/process-manager/internal/buildinfo"
+	"github.com/mmgghh/process-manager/internal/procfs"
+	"github.com/mmgghh/process-manager/internal/systemd"
+	"github.com/mmgghh/process-manager/internal/tui"
 )
 
 const usage = `Usage: process-manager [--version] [--help]
@@ -41,10 +46,20 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		return 2
 	}
 
-	// The interactive TUI is implemented in a later phase. Keep a clear error
-	// rather than claiming success without doing any work.
-	fmt.Fprintln(stderr, "process-manager: interactive TUI is not implemented in this build")
-	return 1
+	screen, err := tui.NewScreenFromFiles(stdin, stdout)
+	if err != nil {
+		fmt.Fprintln(stderr, "process-manager: could not initialize terminal screen")
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	reader := procfs.New(procfs.Options{})
+	resolver := systemd.NewDBusResolver()
+	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Reader: reader, Resolver: resolver}); err != nil {
+		fmt.Fprintln(stderr, "process-manager: terminal session ended with an error")
+		return 1
+	}
+	return 0
 }
 
 func isTerminal(f *os.File) bool {

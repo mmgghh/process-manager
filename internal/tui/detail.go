@@ -1,0 +1,468 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/mmgghh/process-manager/internal/model"
+)
+
+func (a *App) renderDetails(dst *Surface, x, y, w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if a.selected.IsZero() {
+		dst.PutText(x, y, w, " No process selected", a.theme.Muted)
+		return
+	}
+	proc, hasProc := a.selectedProcess()
+	if !hasProc {
+		dst.PutText(x, y, w, " Selected process data unavailable", a.theme.Muted)
+		return
+	}
+	title := fmt.Sprintf(" Details · %d %s", proc.ID.PID, displayProcName(proc))
+	segs := []segment{{title, a.theme.Accent}}
+	if proc.Unit.State == model.Measured && proc.Unit.Unit != "" {
+		segs = append(segs, segment{" · " + proc.Unit.Unit, a.theme.Label})
+	}
+	putSegments(dst, x, y, w, segs)
+	if h <= 1 {
+		return
+	}
+	overviewStyle := a.theme.Muted
+	threadsStyle := a.theme.Muted
+	if a.detailTab == detailTabOverview {
+		overviewStyle = a.theme.Accent
+		if a.focus == focusDetail {
+			overviewStyle = a.theme.Selected
+		}
+	} else {
+		threadsStyle = a.theme.Accent
+		if a.focus == focusDetail {
+			threadsStyle = a.theme.Selected
+		}
+	}
+	putSegments(dst, x, y+1, w, []segment{
+		{"[Overview]", overviewStyle},
+		{"  ", a.theme.Text},
+		{"[Threads]", threadsStyle},
+	})
+	if h <= 2 {
+		return
+	}
+	contentY := y + 2
+	contentH := h - 2
+	if a.detailTab == detailTabThreads {
+		a.renderThreadsTab(dst, x, contentY, w, contentH, proc)
+		return
+	}
+	a.renderOverviewTab(dst, x, contentY, w, contentH, proc)
+}
+
+func (a *App) selectedProcess() (model.Process, bool) {
+	if a.hasCached && a.cachedSelected.ID == a.selected {
+		proc := a.cachedSelected
+		if a.detailLoaded && a.detailID == a.selected && a.detail.Process.ID == a.selected {
+			detailProc := a.detail.Process
+			if detailProc.Name != "" || detailProc.State != "" || detailProc.Exe.State == model.Measured {
+				// Detail updates may carry fresher on-demand fields; keep the
+				// exited marker from the snapshot when the process has ended.
+				if proc.RowState == model.Exited {
+					if detailProc.RowState != model.Exited {
+						detailProc.RowState = model.Exited
+					}
+					if detailProc.Reason == "" && proc.Reason != "" {
+						detailProc.Reason = proc.Reason
+					}
+				}
+				return detailProc, true
+			}
+		}
+		return proc, true
+	}
+	if a.detailLoaded && a.detailID == a.selected {
+		return a.detail.Process, true
+	}
+	for _, r := range a.rows {
+		if r.proc.ID == a.selected {
+			return r.proc, true
+		}
+	}
+	return model.Process{}, false
+}
+
+func displayProcName(p model.Process) string {
+	if p.Name != "" {
+		return p.Name
+	}
+	if p.Exe.State == model.Measured && p.Exe.Value != "" {
+		return p.Exe.Value
+	}
+	return "?"
+}
+
+func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process) {
+	theme := a.theme
+	line := 0
+	draw := func(text string, style Style, maxLines int) {
+		if line >= h {
+			return
+		}
+		remaining := h - line
+		if maxLines > remaining {
+			maxLines = remaining
+		}
+		used := drawWrapped(dst, x, y+line, w, maxLines, text, style)
+		if used < 1 {
+			used = 1
+		}
+		line += used
+	}
+
+	stateText := " State " + proc.State.String()
+	if proc.RowState != model.Measured {
+		label := AbsentLabel(proc.RowState, proc.Reason)
+		if label != "" {
+			stateText += " · " + label
+		}
+	}
+	if a.detailLoaded && a.detailID == a.selected && a.detail.State != model.Measured {
+		label := AbsentLabel(a.detail.State, a.detail.Reason)
+		if label != "" {
+			stateText += " · details " + label
+		}
+	}
+	stateStyle := theme.Text
+	if proc.RowState == model.Exited || proc.RowState == model.Denied || a.detail.State == model.Denied {
+		stateStyle = theme.Warning
+	}
+	draw(stateText, stateStyle, 2)
+
+	// RSS
+	rssText := " RSS "
+	if proc.RSS.State == model.Measured {
+		rssText += FormatBytes(proc.RSS.Value)
+	} else {
+		rssText += AbsentLabel(proc.RSS.State, proc.RSS.Reason)
+	}
+	// PSS
+	var pssText string
+	if a.detailLoaded && a.detailID == a.selected {
+		if a.detail.PSS.State == model.Measured {
+			pssText = " PSS " + FormatBytes(a.detail.PSS.Value)
+		} else {
+			pssText = " PSS " + AbsentLabel(a.detail.PSS.State, a.detail.PSS.Reason)
+		}
+	} else {
+		pssText = " PSS loading..."
+	}
+	draw(rssText+" ·"+pssText, theme.Text, 2)
+
+	swapText := " Swap "
+	if proc.Swap.State == model.Measured {
+		swapText += FormatBytes(proc.Swap.Value)
+	} else {
+		swapText += AbsentLabel(proc.Swap.State, proc.Swap.Reason)
+	}
+	pssSwapText := " PSSSwap loading..."
+	if a.detailLoaded && a.detailID == a.selected {
+		if a.detail.PSSSwap.State == model.Measured {
+			pssSwapText = " PSSSwap " + FormatBytes(a.detail.PSSSwap.Value)
+		} else {
+			pssSwapText = " PSSSwap " + AbsentLabel(a.detail.PSSSwap.State, a.detail.PSSSwap.Reason)
+		}
+	}
+	smapsText := " SmapsSwap loading..."
+	if a.detailLoaded && a.detailID == a.selected {
+		if a.detail.SmapsSwap.State == model.Measured {
+			smapsText = " SmapsSwap " + FormatBytes(a.detail.SmapsSwap.Value)
+		} else {
+			smapsText = " SmapsSwap " + AbsentLabel(a.detail.SmapsSwap.State, a.detail.SmapsSwap.Reason)
+		}
+	}
+	draw(swapText+" ·"+pssSwapText+" ·"+smapsText, theme.Text, 3)
+
+	threadsText := " Threads "
+	if proc.Threads.State == model.Measured {
+		threadsText += fmt.Sprintf("%d", proc.Threads.Value)
+	} else {
+		threadsText += AbsentLabel(proc.Threads.State, proc.Threads.Reason)
+	}
+	draw(threadsText, theme.Text, 1)
+
+	userText := userDisplay(proc)
+	started := "-"
+	if !proc.StartTime.IsZero() {
+		started = proc.StartTime.UTC().Format("2006-01-02 15:04")
+	}
+	uptime := "-"
+	if proc.Uptime > 0 {
+		uptime = FormatUptime(proc.Uptime)
+	}
+	identity := fmt.Sprintf(" PID %d · PPID %d · user %s · started %s · uptime %s",
+		proc.ID.PID, proc.PPID, userText, started, uptime)
+	draw(identity, theme.Text, 2)
+
+	exeText := " Executable "
+	if proc.Exe.State == model.Measured {
+		exeText += proc.Exe.Value
+	} else {
+		exeText += AbsentLabel(proc.Exe.State, proc.Exe.Reason)
+	}
+	draw(exeText, theme.Text, 2)
+
+	if a.argvVisible {
+		argsText := " Arguments "
+		if proc.Args.State == model.Measured || len(proc.Args.Value) > 0 {
+			argsText += strings.Join(proc.Args.Value, " ")
+			if proc.Args.State != model.Measured && proc.Args.State != model.Incomplete {
+				if label := AbsentLabel(proc.Args.State, proc.Args.Reason); label != "" {
+					argsText += " [" + label + "]"
+				}
+			}
+		} else {
+			argsText += AbsentLabel(proc.Args.State, proc.Args.Reason)
+		}
+		draw(argsText, theme.Text, 4)
+	} else {
+		draw(" Arguments hidden — press v to reveal (may contain secrets)", theme.Muted, 2)
+	}
+
+	unitText := " Unit "
+	if proc.Unit.State == model.Measured && proc.Unit.Unit != "" {
+		unitText += proc.Unit.Unit
+		if proc.Unit.Relationship == model.UnitRelationshipOwner {
+			unitText += " (service owner)"
+		} else if proc.Unit.Relationship == model.UnitRelationshipMember {
+			unitText += " (membership)"
+		}
+		if proc.Unit.Reason != "" {
+			unitText += " — " + proc.Unit.Reason
+		}
+	} else if proc.Unit.State != model.Measured {
+		unitText += AbsentLabel(proc.Unit.State, proc.Unit.Reason)
+	} else {
+		unitText += "-"
+	}
+	draw(unitText, theme.Text, 2)
+
+	if proc.ContainerPID > 0 || proc.ContainerID != "" {
+		container := fmt.Sprintf(" Container host PID %d", proc.ID.PID)
+		if proc.ContainerPID > 0 {
+			container += fmt.Sprintf(" · container PID %d", proc.ContainerPID)
+		}
+		if proc.ContainerID != "" {
+			container += " · " + proc.ContainerID
+		}
+		draw(container, theme.Label, 2)
+	}
+
+	if field := a.selectedMatchField(); field != "" {
+		draw(" Search match: "+field, theme.Label, 1)
+	}
+	if proc.Reason != "" && proc.RowState != model.Exited {
+		draw(" Status: "+proc.Reason, theme.Muted, 2)
+	}
+}
+
+func userDisplay(p model.Process) string {
+	if p.UserInfo.State != model.Measured {
+		return AbsentLabel(p.UserInfo.State, p.UserInfo.Reason)
+	}
+	if p.UserInfo.Value != "" {
+		return p.UserInfo.Value
+	}
+	if p.User != "" {
+		return p.User
+	}
+	if p.UIDInfo.State == model.Measured {
+		return fmt.Sprintf("%d", p.UIDInfo.Value)
+	}
+	return "-"
+}
+
+func drawWrapped(dst *Surface, x, y, w, maxLines int, text string, style Style) int {
+	if w <= 0 || maxLines <= 0 {
+		return 0
+	}
+	if text == "" {
+		return 1
+	}
+	clean := SanitizeDisplay(text, w*maxLines)
+	if clean == "" {
+		return 1
+	}
+	lines := splitDisplayLines(clean, w, maxLines)
+	used := len(lines)
+	if used == 0 {
+		return 1
+	}
+	for i, line := range lines {
+		dst.PutText(x, y+i, w, line, style)
+	}
+	return used
+}
+
+func splitDisplayLines(clean string, width, maxLines int) []string {
+	words := strings.Fields(clean)
+	if len(words) == 0 {
+		return []string{""}
+	}
+	var lines []string
+	cur := ""
+	curW := 0
+	flush := func() {
+		if cur != "" {
+			lines = append(lines, cur)
+			cur = ""
+			curW = 0
+		}
+	}
+	for _, word := range words {
+		if len(lines) >= maxLines {
+			break
+		}
+		ww := displayWidth(word)
+		if ww <= width {
+			switch {
+			case cur == "":
+				cur = word
+				curW = ww
+			case curW+1+ww <= width:
+				cur += " " + word
+				curW += 1 + ww
+			default:
+				flush()
+				cur = word
+				curW = ww
+			}
+			continue
+		}
+		// Very long token without spaces: split by grapheme cluster.
+		if cur != "" {
+			flush()
+			if len(lines) >= maxLines {
+				break
+			}
+		}
+		g := graphemesFromString(word)
+		chunk := ""
+		chunkW := 0
+		for g.Next() {
+			cluster := g.Value()
+			gw := graphemeWidth(cluster)
+			if gw <= 0 {
+				chunk += cluster
+				continue
+			}
+			if chunkW+gw > width && chunk != "" {
+				lines = append(lines, chunk)
+				chunk = ""
+				chunkW = 0
+				if len(lines) >= maxLines {
+					return lines
+				}
+			}
+			if gw > width {
+				continue
+			}
+			chunk += cluster
+			chunkW += gw
+		}
+		if chunk != "" {
+			cur = chunk
+			curW = chunkW
+		}
+	}
+	flush()
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+func (a *App) renderThreadsTab(dst *Surface, x, y, w, h int, proc model.Process) {
+	if h <= 0 {
+		return
+	}
+	if !a.threadsLoaded {
+		dst.PutText(x, y, w, " Threads loading...", a.theme.Muted)
+		return
+	}
+	threads := a.threads
+	title := fmt.Sprintf(" Threads · %d · %d threads", proc.ID.PID, len(threads.Threads))
+	if threads.Truncated {
+		title += " · truncated"
+	}
+	style := a.theme.Label
+	if threads.State == model.Denied || threads.State == model.Exited {
+		style = a.theme.Warning
+	}
+	dst.PutText(x, y, w, title, style)
+	if h <= 1 {
+		return
+	}
+	if threads.State != model.Measured {
+		if label := AbsentLabel(threads.State, threads.Reason); label != "" {
+			dst.PutText(x, y+1, w, " "+label, style)
+		}
+	}
+	if h <= 2 {
+		return
+	}
+	header := " TID      STATE  NAME                 CPU%"
+	dst.PutText(x, y+2, w, header, a.theme.Label)
+	if h <= 3 {
+		return
+	}
+	if len(threads.Threads) == 0 {
+		msg := " No threads listed"
+		if threads.State != model.Measured {
+			msg = " " + AbsentLabel(threads.State, threads.Reason)
+		}
+		dst.PutText(x, y+3, w, msg, a.theme.Muted)
+		return
+	}
+	visible := h - 3
+	if visible < 1 {
+		visible = 1
+	}
+	maxScroll := len(threads.Threads) - visible
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if a.threadScroll < 0 {
+		a.threadScroll = 0
+	}
+	if a.threadScroll > maxScroll {
+		a.threadScroll = maxScroll
+	}
+	tidW, stateW, cpuW := 8, 6, 10
+	nameW := w - (1 + tidW + 1 + stateW + 1 + cpuW + 1)
+	if nameW < 4 {
+		nameW = 4
+	}
+	for i := 0; i < visible && a.threadScroll+i < len(threads.Threads); i++ {
+		th := threads.Threads[a.threadScroll+i]
+		ry := y + 3 + i
+		tid := alignText(fmt.Sprintf("%d", th.TID), tidW, true)
+		state := alignText(th.State.String(), stateW, false)
+		name := alignText(th.Name, nameW, false)
+		cpu := "waiting"
+		if th.CPU.State == model.Measured {
+			cpu = FormatCPU(th.CPU.Value)
+		} else {
+			cpu = CompactAbsentLabel(th.CPU.State, th.CPU.Reason)
+		}
+		cpu = alignText(cpu, cpuW, true)
+		putSegments(dst, x, ry, w, []segment{
+			{" " + tid, a.theme.Text},
+			{" " + state, a.theme.Text},
+			{" " + name, a.theme.Text},
+			{" " + cpu, a.theme.Text},
+		})
+	}
+}
