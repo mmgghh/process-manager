@@ -77,5 +77,5 @@ ROW 37 TEXT "                                                                   
 ROW 37 STYLES 0:80=fg=default bg=default 80:1=fg=default bg=default dim italic 81:39=fg=default bg=default
 ROW 38 TEXT "                                                                                |                                       "
 ROW 38 STYLES 0:80=fg=default bg=default 80:1=fg=default bg=default dim italic 81:39=fg=default bg=default
-ROW 39 TEXT " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit                     "
-ROW 39 STYLES 0:99=fg=default bg=default dim 99:21=fg=default bg=default
+ROW 39 TEXT " 1/2 / f Enter x Stop/restart (confirmed) ? help q quit                                                                 "
+ROW 39 STYLES 0:55=fg=default bg=default dim 55:65=fg=default bg=default

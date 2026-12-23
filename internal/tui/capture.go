@@ -1032,6 +1032,7 @@ func (a *App) closeAll(reason string) {
 	}
 	a.approval.Open = false
 	a.approval.Phase = ApprovalClosed
+	a.closeActionResources()
 	a.dirty = true
 }
 

@@ -45,5 +45,5 @@ ROW 21 TEXT "                                                                   
 ROW 21 STYLES 0:80=fg=default bg=default
 ROW 22 TEXT "                                                                                "
 ROW 22 STYLES 0:80=fg=default bg=default
-ROW 23 TEXT " 1/2 lens  / search  f filter  Enter detail  ? help  q quit                     "
-ROW 23 STYLES 0:59=fg=bright-black bg=default dim 59:21=fg=default bg=default
+ROW 23 TEXT " 1/2 / f Enter x Stop/restart (confirmed) ? help q quit                         "
+ROW 23 STYLES 0:55=fg=bright-black bg=default dim 55:25=fg=default bg=default

@@ -97,5 +97,5 @@ ROW 47 TEXT "                                                                   
 ROW 47 STYLES 0:107=fg=default bg=default 107:1=fg=bright-black bg=default 108:52=fg=default bg=default
 ROW 48 TEXT "                                                                                                           | Enter -> Ports filtered by local port              "
 ROW 48 STYLES 0:107=fg=default bg=default 107:1=fg=bright-black bg=default 108:38=fg=bright-black bg=default dim 146:14=fg=default bg=default
-ROW 49 TEXT " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit                                                             "
-ROW 49 STYLES 0:99=fg=bright-black bg=default dim 99:61=fg=default bg=default
+ROW 49 TEXT " 1/2  / search  f filter  s sort  t tree  Space pause  x Stop/restart (confirmed)  r refresh  Enter detail  ? help  q quit                                      "
+ROW 49 STYLES 0:122=fg=bright-black bg=default dim 122:38=fg=default bg=default

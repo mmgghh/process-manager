@@ -9,8 +9,10 @@ import (
 
 	"github.com/gdamore/tcell/v3"
 	"github.com/mmgghh/process-manager/internal/access"
+	"github.com/mmgghh/process-manager/internal/action"
 	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/collector"
+	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/procfs"
 	"github.com/mmgghh/process-manager/internal/systemd"
 )
@@ -31,6 +33,9 @@ type Deps struct {
 	Getenv   func(string) string
 	// Launcher opens optional approved helper scopes (sudo launcher in main).
 	Launcher access.Launcher
+	// Actions executes local confirmed lifecycle actions. Nil yields a typed
+	// unavailable result rather than pretending success.
+	Actions action.Executor
 }
 
 // Run initializes screen, runs the interactive event loop until q/Ctrl-C or
@@ -115,6 +120,7 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 	sessionResults := make(chan SessionResultEvent, 8)
 	heartbeatResults := make(chan HeartbeatResultEvent, 8)
 	captureEvents := make(chan CaptureStreamEvent, 64)
+	actionResults := make(chan ActionResultEvent, 8)
 	forwardCapture := func(gen uint64, stream <-chan capture.Event) {
 		for {
 			select {
@@ -195,6 +201,40 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 				if stream, gen, ok := app.ActivateCaptureStream(); ok {
 					go forwardCapture(gen, stream)
 				}
+			case ActionExecuteEffect:
+				req, client, gen, ok := app.TakeActionExecution()
+				if !ok || gen != e.Generation {
+					continue
+				}
+				observedAt := nowFn()
+				go func(req model.ActionRequest, client *access.Client, gen uint64, observedAt time.Time) {
+					res := ActionResultEvent{Generation: gen}
+					switch req.Elevation {
+					case model.ActionElevationHelper:
+						if client == nil {
+							res.Result = actionFailureResult(req.Kind, model.Unavailable,
+								"helper action client unavailable", observedAt)
+						} else {
+							result, err := client.ExecuteAction(ctx)
+							res.Result, res.Err = result, err
+						}
+					case model.ActionElevationLocal:
+						if deps.Actions == nil {
+							res.Result = actionFailureResult(req.Kind, model.Unavailable,
+								"action executor unavailable", observedAt)
+						} else {
+							result, err := deps.Actions.Execute(ctx, req)
+							res.Result, res.Err = result, err
+						}
+					default:
+						res.Result = actionFailureResult(req.Kind, model.Unavailable,
+							"unsupported action elevation", observedAt)
+					}
+					select {
+					case actionResults <- res:
+					case <-ctx.Done():
+					}
+				}(req, client, gen, observedAt)
 			}
 		}
 		return false
@@ -275,6 +315,12 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 			}
 			renderIfDirty()
 		case res := <-captureEvents:
+			effects := app.Update(res)
+			if handleEffects(effects) {
+				return nil
+			}
+			renderIfDirty()
+		case res := <-actionResults:
 			effects := app.Update(res)
 			if handleEffects(effects) {
 				return nil

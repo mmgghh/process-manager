@@ -91,6 +91,9 @@ type AppOptions struct {
 	// Suspend temporarily releases the terminal during sudo/helper launch and
 	// returns the paired resume callback.
 	Suspend func() func()
+	// OperatorUID overrides the effective UID used for local/helper elevation
+	// decisions. Zero uses the current process effective UID.
+	OperatorUID uint32
 }
 
 // App holds pure interactive UI state. Update consumes events and returns
@@ -192,6 +195,19 @@ type App struct {
 	capture              CaptureView
 	captureRetained      *CaptureResult
 
+	operatorUID uint32
+	action      ActionView
+
+	actionGen              uint64
+	actionExecutionPending bool
+	actionTargetKey        string
+	actionProcess          model.Process
+	actionHasProcess       bool
+	actionContainer        model.Container
+	actionContainerTarget  model.ContainerTarget
+	actionHasContainer     bool
+	actionContainerOverlay bool
+
 	inputMode   InputMode
 	searchField int
 	filterField int
@@ -245,6 +261,7 @@ func NewApp(opts AppOptions) *App {
 		proxyResolver:     opts.ProxyResolver,
 		launcher:          opts.Launcher,
 		suspend:           opts.Suspend,
+		operatorUID:       opts.OperatorUID,
 		viewGen:           1,
 		detailSocketIndex: -1,
 		dirty:             true,
@@ -401,6 +418,8 @@ func (a *App) Update(ev Event) []Effect {
 		return a.applyHeartbeatResult(e)
 	case CaptureStreamEvent:
 		return a.applyCaptureStreamEvent(e)
+	case ActionResultEvent:
+		return a.ApplyActionResult(e)
 	default:
 		return nil
 	}
@@ -591,6 +610,9 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 	if a.inputMode != inputNone {
 		return a.handleInputKey(ev)
 	}
+	if a.action.Open {
+		return a.handleActionKey(ev)
+	}
 	if a.containerOpen {
 		switch ev.Key {
 		case KeyEsc:
@@ -617,6 +639,8 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 					a.endSession("revoked")
 				}
 				return nil
+			case 'x':
+				return a.openActionModal()
 			case 'q':
 				a.closeAll("quit")
 				return []Effect{QuitEffect{}}
@@ -742,6 +766,8 @@ func (a *App) handleNormalRune(r rune) []Effect {
 		return a.openApprovalModal()
 	case 'c':
 		return a.openCaptureModal()
+	case 'x':
+		return a.openActionModal()
 	case 'R':
 		if a.session != nil {
 			a.endSession("revoked")
@@ -1193,6 +1219,10 @@ func (a *App) Render(dst *Surface) {
 		a.renderPicker(dst)
 		return
 	}
+	if a.action.Open {
+		a.renderAction(dst)
+		return
+	}
 	a.renderHeader(dst)
 	if h > 1 {
 		a.renderBar(dst)
@@ -1497,11 +1527,11 @@ func (a *App) renderFooter(dst *Surface) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	full := " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit"
-	compact := " 1/2 lens  / search  f filter  Enter detail  ? help  q quit"
+	full := " 1/2  / search  f filter  s sort  t tree  Space pause  x Stop/restart (confirmed)  r refresh  Enter detail  ? help  q quit"
+	compact := " 1/2 / f Enter x Stop/restart (confirmed) ? help q quit"
 	if a.launcher != nil {
-		full = " 1/2  / search  f filter  Enter detail  a approve  c capture  R revoke  ? help  q quit"
-		compact = " 1/2 / f Enter detail a approve c capture ? help q quit"
+		full = " 1/2  / search  f filter  x Stop/restart (confirmed)  Enter detail  a approve  c capture  R revoke  ? help  q quit"
+		compact = " 1/2 / f x Stop/restart (confirmed) ? help q quit"
 	}
 	text := compact
 	if w > len(full)+1 {
@@ -1528,6 +1558,8 @@ func (a *App) renderHelp(dst *Surface) {
 		{" Tab/Shift-Tab Detail tabs: Overview, Threads, Sockets, Docker, Proxy", a.theme.Text},
 		{" v Reveal/hide arguments (resets whenever the target changes)", a.theme.Text},
 		{" C Container details or searchable container picker", a.theme.Text},
+		{" x Stop/restart (confirmed) — Processes lens and container overlay", a.theme.Text},
+		{"    Signals TERM/HUP/INT/KILL; SIGKILL requires a second explicit confirmation", a.theme.Text},
 		{" e Proxy endpoint entry (host:port)    d Resolve hostname explicitly", a.theme.Text},
 		{" Space Pause/resume watch    r Refresh now    Esc back/clear", a.theme.Text},
 		{" ? Toggle help    q or Ctrl-C quit", a.theme.Text},

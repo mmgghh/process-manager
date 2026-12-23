@@ -97,5 +97,5 @@ ROW 47 TEXT "                                                                   
 ROW 47 STYLES 0:160=fg=default bg=default
 ROW 48 TEXT " Esc back                                                                                                                                                       "
 ROW 48 STYLES 0:9=fg=bright-black bg=default dim 9:151=fg=default bg=default
-ROW 49 TEXT " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit                                                             "
-ROW 49 STYLES 0:99=fg=bright-black bg=default dim 99:61=fg=default bg=default
+ROW 49 TEXT " 1/2  / search  f filter  s sort  t tree  Space pause  x Stop/restart (confirmed)  r refresh  Enter detail  ? help  q quit                                      "
+ROW 49 STYLES 0:122=fg=bright-black bg=default dim 122:38=fg=default bg=default

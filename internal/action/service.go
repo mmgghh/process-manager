@@ -62,6 +62,15 @@ func defaultOpenPIDFD(pid int) (PIDFD, error) {
 	return processctl.Open(pid)
 }
 
+// Executor runs one validated action request. Local actions are executed by
+// *Service; elevated actions are executed by the helper through an action
+// scope. Implementations must reject helper elevation rather than escalate.
+type Executor interface {
+	Execute(context.Context, model.ActionRequest) (model.ActionResult, error)
+}
+
+var _ Executor = (*Service)(nil)
+
 // NewService builds a local action service with safe defaults for omitted
 // options.
 func NewService(opts Options) *Service {
