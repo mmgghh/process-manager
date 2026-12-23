@@ -15,6 +15,7 @@ const (
 	ScopeProcess   ScopeKind = "process"
 	ScopePort      ScopeKind = "port"
 	ScopeContainer ScopeKind = "container"
+	ScopeAction    ScopeKind = "action"
 )
 
 // ScopeRequest asks the helper to open one immutable scope. Exactly one
@@ -24,6 +25,7 @@ type ScopeRequest struct {
 	Process   *model.ProcessID      `json:"process,omitempty"`
 	Port      *model.PortScope      `json:"port,omitempty"`
 	Container *model.ContainerScope `json:"container,omitempty"`
+	Action    *model.ActionRequest  `json:"action,omitempty"`
 }
 
 // Validate checks that the request names exactly one complete target.
@@ -38,29 +40,39 @@ func (r ScopeRequest) Validate() error {
 	if r.Container != nil {
 		count++
 	}
+	if r.Action != nil {
+		count++
+	}
 	if count != 1 {
 		return fmt.Errorf("access: exactly one scope target is required")
 	}
 	switch r.Kind {
 	case ScopeProcess:
-		if r.Process == nil || r.Port != nil || r.Container != nil {
+		if r.Process == nil || r.Port != nil || r.Container != nil || r.Action != nil {
 			return fmt.Errorf("access: process scope must contain only a process target")
 		}
 		if err := r.Process.Validate(); err != nil {
 			return fmt.Errorf("access: %v", err)
 		}
 	case ScopePort:
-		if r.Port == nil || r.Process != nil || r.Container != nil {
+		if r.Port == nil || r.Process != nil || r.Container != nil || r.Action != nil {
 			return fmt.Errorf("access: port scope must contain only a port target")
 		}
 		if err := r.Port.Validate(); err != nil {
 			return fmt.Errorf("access: %v", err)
 		}
 	case ScopeContainer:
-		if r.Container == nil || r.Process != nil || r.Port != nil {
+		if r.Container == nil || r.Process != nil || r.Port != nil || r.Action != nil {
 			return fmt.Errorf("access: container scope must contain only a container target")
 		}
 		if err := r.Container.Validate(); err != nil {
+			return fmt.Errorf("access: %v", err)
+		}
+	case ScopeAction:
+		if r.Action == nil || r.Process != nil || r.Port != nil || r.Container != nil {
+			return fmt.Errorf("access: action scope must contain only an action target")
+		}
+		if err := r.Action.ValidateHelper(); err != nil {
 			return fmt.Errorf("access: %v", err)
 		}
 	default:
@@ -87,29 +99,31 @@ func (r ScopeRequest) Target() model.CaptureTarget {
 type Operation string
 
 const (
-	OperationDetail       Operation = "detail"
-	OperationThreads      Operation = "threads"
-	OperationSockets      Operation = "sockets"
-	OperationProxy        Operation = "proxy"
-	OperationContainer    Operation = "container"
-	OperationCaptureStart Operation = "capture.start"
-	OperationCaptureStop  Operation = "capture.stop"
-	OperationPing         Operation = "ping"
-	OperationClose        Operation = "close"
+	OperationDetail        Operation = "detail"
+	OperationThreads       Operation = "threads"
+	OperationSockets       Operation = "sockets"
+	OperationProxy         Operation = "proxy"
+	OperationContainer     Operation = "container"
+	OperationCaptureStart  Operation = "capture.start"
+	OperationCaptureStop   Operation = "capture.stop"
+	OperationActionExecute Operation = "action.execute"
+	OperationPing          Operation = "ping"
+	OperationClose         Operation = "close"
 )
 
 // Method constants for allowlisted helper methods.
 const (
-	MethodOpen         = "open"
-	MethodDetail       = string(OperationDetail)
-	MethodThreads      = string(OperationThreads)
-	MethodSockets      = string(OperationSockets)
-	MethodProxy        = string(OperationProxy)
-	MethodContainer    = string(OperationContainer)
-	MethodCaptureStart = string(OperationCaptureStart)
-	MethodCaptureStop  = string(OperationCaptureStop)
-	MethodPing         = string(OperationPing)
-	MethodClose        = string(OperationClose)
+	MethodOpen          = "open"
+	MethodDetail        = string(OperationDetail)
+	MethodThreads       = string(OperationThreads)
+	MethodSockets       = string(OperationSockets)
+	MethodProxy         = string(OperationProxy)
+	MethodContainer     = string(OperationContainer)
+	MethodCaptureStart  = string(OperationCaptureStart)
+	MethodCaptureStop   = string(OperationCaptureStop)
+	MethodActionExecute = string(OperationActionExecute)
+	MethodPing          = string(OperationPing)
+	MethodClose         = string(OperationClose)
 )
 
 // ScopeGrant is returned by open and identifies the immutable session scope.
@@ -161,22 +175,29 @@ func OperationsForKind(kind ScopeKind) []Operation {
 			OperationPing,
 			OperationClose,
 		}
+	case ScopeAction:
+		return []Operation{
+			OperationActionExecute,
+			OperationPing,
+			OperationClose,
+		}
 	default:
 		return nil
 	}
 }
 
 var allowlistedMethods = map[string]bool{
-	MethodOpen:         true,
-	MethodDetail:       true,
-	MethodThreads:      true,
-	MethodSockets:      true,
-	MethodProxy:        true,
-	MethodContainer:    true,
-	MethodCaptureStart: true,
-	MethodCaptureStop:  true,
-	MethodPing:         true,
-	MethodClose:        true,
+	MethodOpen:          true,
+	MethodDetail:        true,
+	MethodThreads:       true,
+	MethodSockets:       true,
+	MethodProxy:         true,
+	MethodContainer:     true,
+	MethodCaptureStart:  true,
+	MethodCaptureStop:   true,
+	MethodActionExecute: true,
+	MethodPing:          true,
+	MethodClose:         true,
 }
 
 // IsAllowlistedMethod reports whether method is part of the fixed wire

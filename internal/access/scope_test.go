@@ -154,6 +154,135 @@ func TestContainerIDMustBeFullHex(t *testing.T) {
 	}
 }
 
+func TestScopeRequestActionValidation(t *testing.T) {
+	valid := validActionScopeRequest()
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid action scope rejected: %v", err)
+	}
+	raw, err := json.Marshal(valid)
+	if err != nil {
+		t.Fatalf("marshal action scope: %v", err)
+	}
+	decoded, err := DecodeScopeRequest(raw)
+	if err != nil {
+		t.Fatalf("DecodeScopeRequest(valid action) error = %v", err)
+	}
+	if decoded.Kind != ScopeAction || decoded.Action == nil || decoded.Action.Kind != model.ActionSignalProcess ||
+		decoded.Action.Process == nil || *decoded.Action.Process != *valid.Action.Process {
+		t.Fatalf("decoded action request = %+v", decoded)
+	}
+
+	withAction := func(fn func(*model.ActionRequest)) ScopeRequest {
+		action := model.ActionRequest{
+			Kind:      model.ActionSignalProcess,
+			Elevation: model.ActionElevationHelper,
+			Process:   t4ActionProcessTarget(),
+		}
+		if fn != nil {
+			fn(&action)
+		}
+		return ScopeRequest{Kind: ScopeAction, Action: &action}
+	}
+	process := testProcessID()
+	port := testPortScope()
+	container := testContainerScope()
+	unmanaged := &model.UnmanagedTarget{
+		Original:   testProcessID(),
+		UID:        1000,
+		Executable: "/usr/bin/true",
+		Dir:        "/tmp",
+	}
+	processTarget := t4ActionProcessTarget()
+
+	cases := []struct {
+		name string
+		req  ScopeRequest
+	}{
+		{"empty", ScopeRequest{}},
+		{"action nil", ScopeRequest{Kind: ScopeAction}},
+		{"action kind mismatch", ScopeRequest{Kind: ScopeProcess, Action: valid.Action}},
+		{"action with process target", ScopeRequest{Kind: ScopeAction, Action: valid.Action, Process: &process}},
+		{"action with port target", ScopeRequest{Kind: ScopeAction, Action: valid.Action, Port: &port}},
+		{"action with container target", ScopeRequest{Kind: ScopeAction, Action: valid.Action, Container: &container}},
+		{"local elevation", withAction(func(a *model.ActionRequest) { a.Elevation = model.ActionElevationLocal })},
+		{"invalid elevation", withAction(func(a *model.ActionRequest) { a.Elevation = model.ActionElevation("root") })},
+		{"unmanaged local", ScopeRequest{Kind: ScopeAction, Action: &model.ActionRequest{
+			Kind: model.ActionRestartUnmanaged, Elevation: model.ActionElevationLocal, Unmanaged: unmanaged,
+		}}},
+		{"unmanaged helper", ScopeRequest{Kind: ScopeAction, Action: &model.ActionRequest{
+			Kind: model.ActionRestartUnmanaged, Elevation: model.ActionElevationHelper, Unmanaged: unmanaged,
+		}}},
+		{"unit with process target", withAction(func(a *model.ActionRequest) { a.Kind = model.ActionRestartUnit })},
+		{"missing process target", withAction(func(a *model.ActionRequest) { a.Process = nil })},
+		{"invalid signal", func() ScopeRequest {
+			req := withAction(nil)
+			req.Action.Process = processTarget
+			req.Action.Process.Signal = "9"
+			return req
+		}()},
+		{"process widens other target", ScopeRequest{Kind: ScopeProcess, Action: valid.Action, Process: &process}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.req.Validate(); err == nil {
+				t.Fatalf("Validate(%+v) = nil, want error", tc.req)
+			}
+		})
+	}
+}
+
+func TestReadScopeMethodsExcludeActionExecute(t *testing.T) {
+	if MethodActionExecute != "action.execute" {
+		t.Fatalf("MethodActionExecute = %q, want action.execute", MethodActionExecute)
+	}
+	if OperationActionExecute != Operation("action.execute") {
+		t.Fatalf("OperationActionExecute = %q, want action.execute", OperationActionExecute)
+	}
+	if !IsAllowlistedMethod(MethodActionExecute) {
+		t.Fatal("action.execute is not wire-allowlisted")
+	}
+	for _, kind := range []ScopeKind{ScopeProcess, ScopePort, ScopeContainer} {
+		ops := OperationsForKind(kind)
+		for _, op := range ops {
+			if op == OperationActionExecute || string(op) == MethodActionExecute {
+				t.Fatalf("%s scope operations include action.execute: %v", kind, ops)
+			}
+		}
+		grant := ScopeGrant{Operations: ops}
+		if grant.Allows(MethodActionExecute) {
+			t.Fatalf("%s scope grant allows action.execute", kind)
+		}
+	}
+	actionOps := OperationsForKind(ScopeAction)
+	if len(actionOps) != 3 ||
+		actionOps[0] != OperationActionExecute ||
+		actionOps[1] != OperationPing ||
+		actionOps[2] != OperationClose {
+		t.Fatalf("action scope operations = %v, want [action.execute ping close]", actionOps)
+	}
+	actionGrant := ScopeGrant{Operations: actionOps}
+	if !actionGrant.Allows(MethodActionExecute) || !actionGrant.Allows(MethodPing) || !actionGrant.Allows(MethodClose) {
+		t.Fatalf("action grant missing required operations: %v", actionOps)
+	}
+}
+
+func t4ActionProcessTarget() *model.ProcessTarget {
+	return &model.ProcessTarget{
+		Process: testProcessID(),
+		UID:     1000,
+		Signal:  model.SignalTERM,
+	}
+}
+
+func validActionScopeRequest() ScopeRequest {
+	action := model.ActionRequest{
+		Kind:      model.ActionSignalProcess,
+		Elevation: model.ActionElevationHelper,
+		Process:   t4ActionProcessTarget(),
+	}
+	return ScopeRequest{Kind: ScopeAction, Action: &action}
+}
+
 func TestPortScopeNumericBounds(t *testing.T) {
 	base := testPortScope()
 	if err := base.Validate(); err != nil {

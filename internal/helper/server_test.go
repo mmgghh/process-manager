@@ -387,7 +387,7 @@ func TestServeProtocolAndFrameLimits(t *testing.T) {
 		defer clientConn.Close()
 		serveDone := make(chan error, 1)
 		go func() { serveDone <- Serve(context.Background(), serverConn, h.deps()) }()
-		frame := mustEnvelopeFrame(t, access.Envelope{V: 2, ID: 1, Method: access.MethodPing})
+		frame := mustEnvelopeFrame(t, access.Envelope{V: 1, ID: 1, Method: access.MethodPing})
 		if _, err := clientConn.Write(frame); err != nil {
 			t.Fatal(err)
 		}

@@ -35,13 +35,13 @@ func TestUnknownJSONFieldsRejected(t *testing.T) {
 	}
 
 	// Top-level unknown field is rejected by strict envelope decoding.
-	withUnknown := `{"v":1,"id":1,"method":"ping","unexpected":true}`
+	withUnknown := `{"v":2,"id":1,"method":"ping","unexpected":true}`
 	if _, err := DecodeEnvelope([]byte(withUnknown)); err == nil {
 		t.Fatal("DecodeEnvelope accepted unknown top-level field")
 	}
 
 	// Response unknown field is rejected.
-	respRaw := `{"v":1,"id":1,"result":{},"extra":"x"}`
+	respRaw := `{"v":2,"id":1,"result":{},"extra":"x"}`
 	if _, err := DecodeResponse([]byte(respRaw)); err == nil {
 		t.Fatal("DecodeResponse accepted unknown field")
 	}
@@ -63,7 +63,7 @@ func TestUnknownJSONFieldsRejected(t *testing.T) {
 	}
 
 	// Trailing data after the JSON document is rejected.
-	if _, err := DecodeEnvelope([]byte(`{"v":1,"id":1,"method":"ping"} {}`)); err == nil {
+	if _, err := DecodeEnvelope([]byte(`{"v":2,"id":1,"method":"ping"} {}`)); err == nil {
 		t.Fatal("DecodeEnvelope accepted trailing JSON")
 	}
 	if err := DecodeStrict([]byte(`{"a":1} trailing`), &struct {
@@ -74,15 +74,12 @@ func TestUnknownJSONFieldsRejected(t *testing.T) {
 }
 
 func TestOversizedEnvelopeRejected(t *testing.T) {
-	if ProtocolVersion != 1 {
-		t.Fatalf("ProtocolVersion = %d, want 1", ProtocolVersion)
-	}
 	if MaxRequestBytes != 64<<10 || MaxResponseBytes != 1<<20 || MaxStreamEventBytes != 16<<10 {
 		t.Fatalf("frame limits = %d/%d/%d", MaxRequestBytes, MaxResponseBytes, MaxStreamEventBytes)
 	}
 
 	big := bytes.Repeat([]byte("a"), MaxRequestBytes+1)
-	raw := append([]byte(`{"v":1,"id":1,"method":"ping","params":{"x":"`), big...)
+	raw := append([]byte(`{"v":2,"id":1,"method":"ping","params":{"x":"`), big...)
 	raw = append(raw, []byte(`"}}`)...)
 	if len(raw) <= MaxRequestBytes {
 		t.Fatal("test payload was not oversized")
@@ -199,15 +196,22 @@ func TestPartialAndCoalescedFramesDecode(t *testing.T) {
 	}
 
 	// Truncated payload is rejected rather than yielding a zero envelope.
-	short := frameBytes([]byte(`{"v":1`))
+	short := frameBytes([]byte(`{"v":2`))
 	if _, err := ReadEnvelope(bytes.NewReader(short)); err == nil {
 		t.Fatal("truncated frame accepted")
 	}
 }
 
-func TestProtocolVersionMismatchFailsClosed(t *testing.T) {
+func TestProtocolVersionIs2AndMismatchFailsClosed(t *testing.T) {
+	if ProtocolVersion != 2 {
+		t.Fatalf("ProtocolVersion = %d, want 2", ProtocolVersion)
+	}
+	if MaxRequestBytes != 64<<10 || MaxResponseBytes != 1<<20 || MaxStreamEventBytes != 16<<10 {
+		t.Fatalf("frame limits = %d/%d/%d, want 64KiB/1MiB/16KiB", MaxRequestBytes, MaxResponseBytes, MaxStreamEventBytes)
+	}
 	for _, raw := range []string{
-		`{"v":2,"id":1,"method":"ping"}`,
+		`{"v":1,"id":1,"method":"ping"}`,
+		`{"v":3,"id":1,"method":"ping"}`,
 		`{"v":0,"id":1,"method":"ping"}`,
 		`{"id":1,"method":"ping"}`,
 	} {
@@ -216,14 +220,45 @@ func TestProtocolVersionMismatchFailsClosed(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		`{"v":2,"id":1,"result":{}}`,
+		`{"v":1,"id":1,"result":{}}`,
+		`{"v":3,"id":1,"result":{}}`,
 		`{"v":0,"id":1,"result":{}}`,
 	} {
 		if _, err := DecodeResponse([]byte(raw)); !errors.Is(err, ErrProtocolVersion) {
 			t.Errorf("DecodeResponse(%s) error = %v, want ErrProtocolVersion", raw, err)
 		}
 	}
-	if _, err := DecodeEnvelope([]byte(`{"v":1,"id":1}`)); err == nil {
+	env, err := DecodeEnvelope([]byte(`{"v":2,"id":1,"method":"ping"}`))
+	if err != nil || env.V != ProtocolVersion || env.Method != MethodPing {
+		t.Fatalf("valid v2 envelope = %+v, %v", env, err)
+	}
+	resp, err := DecodeResponse([]byte(`{"v":2,"id":1,"result":{}}`))
+	if err != nil || resp.V != ProtocolVersion {
+		t.Fatalf("valid v2 response = %+v, %v", resp, err)
+	}
+}
+
+func TestProtocolVersionMismatchFailsClosed(t *testing.T) {
+	for _, raw := range []string{
+		`{"v":1,"id":1,"method":"ping"}`,
+		`{"v":3,"id":1,"method":"ping"}`,
+		`{"v":0,"id":1,"method":"ping"}`,
+		`{"id":1,"method":"ping"}`,
+	} {
+		if _, err := DecodeEnvelope([]byte(raw)); !errors.Is(err, ErrProtocolVersion) {
+			t.Errorf("DecodeEnvelope(%s) error = %v, want ErrProtocolVersion", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"v":1,"id":1,"result":{}}`,
+		`{"v":3,"id":1,"result":{}}`,
+		`{"v":0,"id":1,"result":{}}`,
+	} {
+		if _, err := DecodeResponse([]byte(raw)); !errors.Is(err, ErrProtocolVersion) {
+			t.Errorf("DecodeResponse(%s) error = %v, want ErrProtocolVersion", raw, err)
+		}
+	}
+	if _, err := DecodeEnvelope([]byte(`{"v":2,"id":1}`)); err == nil {
 		t.Fatal("missing method accepted")
 	}
 }
@@ -231,15 +266,15 @@ func TestProtocolVersionMismatchFailsClosed(t *testing.T) {
 func FuzzEnvelope(f *testing.F) {
 	valid, _ := EncodeEnvelope(Envelope{V: ProtocolVersion, ID: 7, Method: "ping"})
 	f.Add(valid)
-	f.Add([]byte(`{"v":1,"id":0,"method":"open","session":"s","params":{}}`))
-	f.Add([]byte(`{"v":2,"id":1,"method":"ping"}`))
+	f.Add([]byte(`{"v":2,"id":0,"method":"open","session":"s","params":{}}`))
+	f.Add([]byte(`{"v":1,"id":1,"method":"ping"}`))
 	f.Add([]byte{0, 0, 0, 0})
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
 	f.Add([]byte(`not json`))
 	f.Add([]byte{0x00, 0x00, 0x00, 0x10, '{', 0xff, '}'})
-	f.Add([]byte(`{"v":1,"id":18446744073709551615,"method":"capture.start","session":"s","params":{"duration":1}}`))
-	f.Add([]byte(`{"v":1,"id":1,"event":{"summary":{"reason":"completed","started_at":"2026-12-23T00:00:00Z","ended_at":"2026-12-23T00:00:01Z"}}}`))
-	f.Add([]byte(`{"v":1,"id":1,"error":{"code":"invalid_params","message":"bad\u0000"}}`))
+	f.Add([]byte(`{"v":2,"id":18446744073709551615,"method":"capture.start","session":"s","params":{"duration":1}}`))
+	f.Add([]byte(`{"v":2,"id":1,"event":{"summary":{"reason":"completed","started_at":"2026-12-23T00:00:00Z","ended_at":"2026-12-23T00:00:01Z"}}}`))
+	f.Add([]byte(`{"v":2,"id":1,"error":{"code":"invalid_params","message":"bad\u0000"}}`))
 	f.Add([]byte(`[]`))
 	f.Add([]byte(`null`))
 

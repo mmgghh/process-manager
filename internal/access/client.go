@@ -402,6 +402,19 @@ func (c *Client) Ping(ctx context.Context) (PingResult, error) {
 	return result, nil
 }
 
+// ExecuteAction runs the scope's single pinned elevated action. The request
+// takes no parameters; the helper session owns the validated target.
+func (c *Client) ExecuteAction(ctx context.Context) (model.ActionResult, error) {
+	var result model.ActionResult
+	if err := c.doCall(ctx, MethodActionExecute, nil, &result); err != nil {
+		return model.ActionResult{}, err
+	}
+	if err := result.Validate(); err != nil {
+		return model.ActionResult{}, &RemoteError{Code: CodeInvalidResponse, Message: "invalid action result"}
+	}
+	return result, nil
+}
+
 // Detail requests restricted process details for the pinned process scope.
 func (c *Client) Detail(ctx context.Context) (model.ProcessDetail, error) {
 	var result model.ProcessDetail

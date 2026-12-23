@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mmgghh/process-manager/internal/access"
+	"github.com/mmgghh/process-manager/internal/action"
 	"github.com/mmgghh/process-manager/internal/buildinfo"
 	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/model"
@@ -41,11 +42,12 @@ type DockerClient interface {
 // Deps carries production functions plus deterministic test seams. Zero
 // values select production behavior.
 type Deps struct {
-	ProcRoot    procfs.Root
-	NewReader   func(procfs.Root) *procfs.Reader
-	Now         func() time.Time
-	TTL         time.Duration
-	IdleTimeout time.Duration
+	ProcRoot             procfs.Root
+	NewReader            func(procfs.Root) *procfs.Reader
+	Now                  func() time.Time
+	TTL                  time.Duration
+	IdleTimeout          time.Duration
+	ActionObserveTimeout time.Duration
 
 	MaxConcurrent      int
 	RequestBurst       int
@@ -91,6 +93,9 @@ func (d Deps) resolved() Deps {
 	}
 	if d.IdleTimeout <= 0 {
 		d.IdleTimeout = DefaultIdleTimeout
+	}
+	if d.ActionObserveTimeout <= 0 {
+		d.ActionObserveTimeout = action.DefaultObserveTimeout
 	}
 	if d.MaxConcurrent <= 0 {
 		d.MaxConcurrent = DefaultMaxConcurrent
@@ -594,6 +599,10 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 			if werr := writeResp(resp); werr != nil {
 				setFatal(werr)
 				shutdown()
+				return
+			}
+			if rerr == nil && env.Method == access.MethodActionExecute && s.Grant().Kind == access.ScopeAction {
+				_ = s.Close()
 			}
 		}(env, sess)
 	}

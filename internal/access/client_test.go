@@ -455,7 +455,7 @@ func TestProtocolVersionMismatchFailsClosedOnClient(t *testing.T) {
 		if _, err := ReadFrame(serverConn, MaxRequestBytes); err != nil {
 			return
 		}
-		payload := []byte(`{"v":2,"id":1,"result":{"version":2}}`)
+		payload := []byte(`{"v":1,"id":1,"result":{"version":1}}`)
 		_ = WriteFrame(serverConn, payload, MaxResponseBytes)
 	}()
 	_, err := client.Ping(context.Background())

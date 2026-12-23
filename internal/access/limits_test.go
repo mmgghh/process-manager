@@ -52,25 +52,25 @@ func TestClientRejectsMalformedAndOversizedResponses(t *testing.T) {
 	}{
 		{"invalid json", func(c net.Conn) { writeRawServerFrame(t, c, rawResponseFrame([]byte(`not-json`))) }},
 		{"trailing json", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":1,"id":1,"result":{}} {}`)))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":2,"id":1,"result":{}} {}`)))
 		}},
 		{"unknown response field", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":1,"id":1,"result":{},"x":1}`)))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":2,"id":1,"result":{},"x":1}`)))
 		}},
 		{"missing result or error", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":1,"id":1}`)))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":2,"id":1}`)))
 		}},
 		{"error with extra result", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":1,"id":1,"result":{},"error":{"code":"x","message":"safe"}}`)))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":2,"id":1,"result":{},"error":{"code":"x","message":"safe"}}`)))
 		}},
 		{"event with result", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":1,"id":1,"result":{},"event":{"summary":{"reason":"completed"}}}`)))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte(`{"v":2,"id":1,"result":{},"event":{"summary":{"reason":"completed"}}}`)))
 		}},
 		{"invalid utf8", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte("{\"v\":1,\"id\":1,\"result\":{\"x\":\"\xff\"}}")))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte("{\"v\":2,\"id\":1,\"result\":{\"x\":\"\xff\"}}")))
 		}},
 		{"malformed error message control chars", func(c net.Conn) {
-			writeRawServerFrame(t, c, rawResponseFrame([]byte("{\"v\":1,\"id\":1,\"error\":{\"code\":\"x\",\"message\":\"bad\\nmessage\"}}")))
+			writeRawServerFrame(t, c, rawResponseFrame([]byte("{\"v\":2,\"id\":1,\"error\":{\"code\":\"x\",\"message\":\"bad\\nmessage\"}}")))
 		}},
 		{"declared oversized response frame", func(c net.Conn) {
 			// Only the header is sent; the client must reject before trying to
@@ -137,7 +137,7 @@ func TestClientMalformedStreamEventTerminatesCaptureStream(t *testing.T) {
 			return
 		}
 		// A stream event frame with an empty event object is invalid.
-		badPayload := []byte(`{"v":1,"id":` + uintText(env.ID) + `,"event":{}}`)
+		badPayload := []byte(`{"v":2,"id":` + uintText(env.ID) + `,"event":{}}`)
 		writeRawServerFrame(t, serverConn, rawResponseFrame(badPayload))
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

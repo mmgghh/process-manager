@@ -90,6 +90,9 @@ type session struct {
 	procID model.ProcessID
 	reader *procfs.Reader
 
+	actionTarget   *model.ProcessTarget
+	actionExecuted bool
+
 	netnsFD    int
 	netnsInode uint64
 	portScope  model.PortScope
@@ -110,13 +113,19 @@ func newSession(req access.ScopeRequest, deps Deps) (*session, *access.RemoteErr
 	}
 	now := deps.Now()
 	baseCtx, baseCancel := context.WithCancel(context.Background())
+	ttl := deps.TTL
+	idle := deps.IdleTimeout
+	if req.Kind == access.ScopeAction {
+		ttl = actionSessionTTL
+		idle = actionSessionIdleTimeout
+	}
 	s := &session{
 		deps:       deps,
 		kind:       req.Kind,
 		root:       deps.ProcRoot,
 		now:        deps.Now,
-		ttl:        deps.TTL,
-		idle:       deps.IdleTimeout,
+		ttl:        ttl,
+		idle:       idle,
 		opened:     now,
 		last:       now,
 		baseCtx:    baseCtx,
@@ -125,7 +134,7 @@ func newSession(req access.ScopeRequest, deps Deps) (*session, *access.RemoteErr
 		grant: access.ScopeGrant{
 			Session:    hex.EncodeToString(idBytes),
 			Kind:       req.Kind,
-			ExpiresAt:  now.Add(deps.TTL),
+			ExpiresAt:  now.Add(ttl),
 			Operations: access.OperationsForKind(req.Kind),
 		},
 	}
@@ -155,6 +164,8 @@ func OpenScope(ctx context.Context, req access.ScopeRequest, deps Deps) (Session
 		rerr = s.openPortScope(ctx, req.Port)
 	case access.ScopeContainer:
 		rerr = s.openContainerScope(ctx, req.Container)
+	case access.ScopeAction:
+		rerr = s.openActionScope(ctx, req.Action)
 	default:
 		rerr = &access.RemoteError{Code: access.CodeInvalidParams, Message: "invalid scope request"}
 	}
@@ -254,6 +265,11 @@ func (s *session) Handle(ctx context.Context, method string, params []byte) (any
 	s.ioMu.RLock()
 	now := s.now()
 	s.mu.Lock()
+	if s.actionExecuted {
+		s.mu.Unlock()
+		s.ioMu.RUnlock()
+		return nil, &access.RemoteError{Code: access.CodeSessionClosed, Message: "session closed"}
+	}
 	preErr := s.expireLocked(now)
 	if preErr == nil {
 		s.last = now
@@ -306,6 +322,8 @@ func (s *session) dispatch(ctx context.Context, method string, params json.RawMe
 		return s.handlePort(ctx, method, params)
 	case access.ScopeContainer:
 		return s.handleContainer(ctx, method, params)
+	case access.ScopeAction:
+		return s.handleAction(ctx, method, params)
 	default:
 		return nil, &access.RemoteError{Code: access.CodeOutOfScope, Message: "method not allowed for scope"}
 	}

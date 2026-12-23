@@ -124,9 +124,12 @@ func (l *FakeLauncher) Open(ctx context.Context, req ScopeRequest, suspend Suspe
 	now := l.now()
 	ttl := l.TTL
 	if ttl <= 0 {
-		if mode == FakeExpiry {
+		switch {
+		case mode == FakeExpiry:
 			ttl = time.Second
-		} else {
+		case req.Kind == ScopeAction:
+			ttl = 2 * time.Minute
+		default:
 			ttl = 30 * time.Minute
 		}
 	}
@@ -202,10 +205,11 @@ type fakeServer struct {
 	writeMu sync.Mutex
 	closeMu sync.Once
 
-	mu      sync.Mutex
-	opened  bool
-	capture *fakeCapture
-	closing bool
+	mu         sync.Mutex
+	opened     bool
+	actionDone bool
+	capture    *fakeCapture
+	closing    bool
 }
 
 type fakeCapture struct {
@@ -275,6 +279,12 @@ func (s *fakeServer) run() {
 			_ = s.writeError(env.ID, CodeSessionExpired, "session expired")
 			continue
 		}
+		if s.isActionDone() {
+			if err := s.writeError(env.ID, CodeSessionClosed, "session closed"); err != nil {
+				return
+			}
+			continue
+		}
 		if !IsAllowlistedMethod(env.Method) {
 			if err := s.writeError(env.ID, CodeUnknownMethod, "unknown method"); err != nil {
 				return
@@ -301,6 +311,10 @@ func (s *fakeServer) run() {
 			if err := s.handleCaptureStop(env); err != nil {
 				return
 			}
+		case MethodActionExecute:
+			if err := s.handleActionExecute(env); err != nil {
+				return
+			}
 		default:
 			if err := s.handleScripted(env); err != nil {
 				return
@@ -313,6 +327,18 @@ func (s *fakeServer) isOpened() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.opened
+}
+
+func (s *fakeServer) isActionDone() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.actionDone
+}
+
+func (s *fakeServer) markActionDone() {
+	s.mu.Lock()
+	s.actionDone = true
+	s.mu.Unlock()
 }
 
 func (s *fakeServer) handleOpen(env Envelope) error {
@@ -357,6 +383,63 @@ func (s *fakeServer) writeResult(id uint64, result any) error {
 
 func (s *fakeServer) writeError(id uint64, code, message string) error {
 	return s.write(NewErrorResponse(id, &RemoteError{Code: code, Message: message}))
+}
+
+func (s *fakeServer) handleActionExecute(env Envelope) error {
+	var empty struct{}
+	if err := DecodeParams(env.Params, &empty); err != nil {
+		return s.writeError(env.ID, CodeInvalidParams, "invalid parameters")
+	}
+	if s.launcher.ScriptFunc != nil {
+		result, rerr := s.launcher.ScriptFunc(context.Background(), env.Method, env.Params)
+		if rerr != nil {
+			return s.writeError(env.ID, rerr.Code, rerr.Message)
+		}
+		if err := s.writeResult(env.ID, result); err != nil {
+			return err
+		}
+		s.markActionDone()
+		return nil
+	}
+	if s.launcher.ScriptResults != nil {
+		if value, ok := s.launcher.ScriptResults[env.Method]; ok {
+			if remote, ok := value.(*RemoteError); ok {
+				return s.writeError(env.ID, remote.Code, remote.Message)
+			}
+			if _, ok := value.(error); ok {
+				return s.writeError(env.ID, CodeInternalError, "scripted error")
+			}
+			if err := s.writeResult(env.ID, value); err != nil {
+				return err
+			}
+			s.markActionDone()
+			return nil
+		}
+	}
+	s.mu.Lock()
+	req := s.req
+	s.mu.Unlock()
+	if s.grant.Kind != ScopeAction || req.Action == nil ||
+		req.Action.Kind != model.ActionSignalProcess || req.Action.Process == nil {
+		return s.writeError(env.ID, CodeOutOfScope, "action not allowed for scope")
+	}
+	now := s.now()
+	result := model.ActionResult{
+		Kind:       req.Action.Kind,
+		State:      model.Measured,
+		Accepted:   true,
+		Sent:       true,
+		ObservedAt: now,
+		Presence: model.ProcessPresence{
+			State:      model.Measured,
+			ObservedAt: now,
+		},
+	}
+	if err := s.writeResult(env.ID, result); err != nil {
+		return err
+	}
+	s.markActionDone()
+	return nil
 }
 
 func (s *fakeServer) handleScripted(env Envelope) error {

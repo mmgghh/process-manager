@@ -15,7 +15,7 @@ import (
 )
 
 // ProtocolVersion is the only accepted helper wire protocol version.
-const ProtocolVersion = 1
+const ProtocolVersion = 2
 
 // Framing limits. Requests and responses are length-prefixed JSON frames;
 // capture stream event frames are capped separately.
