@@ -1,14 +1,15 @@
 # process-manager
 
-A fast, read-only terminal inspector for local processes, TCP/UDP sockets,
-Docker port mappings, and proxy indicators on one Debian 13 (trixie) host.
-Use it from a local terminal or an SSH session.
+A fast terminal inspector for local processes, TCP/UDP sockets, Docker port
+mappings, and proxy indicators on one Debian 13 (trixie) host, with
+explicitly confirmed, one-shot lifecycle actions. Inspection and collection
+remain read-only by default. Use it from a local terminal or an SSH session.
 
-**Release status:** v1.0.0. The final release notes are in
-[docs/release-notes-1.0.0.md](docs/release-notes-1.0.0.md); the release report
-records every locally verified gate, skipped optional live test, and unverified
-environment combination (including remote CI runs and the exact Debian 13 +
-standard Docker runner cell).
+**Release status:** v2.0.0 documentation and pending release notes are in
+[docs/release-notes-2.0.0.md](docs/release-notes-2.0.0.md); the 1.0.0 release
+notes remain in [docs/release-notes-1.0.0.md](docs/release-notes-1.0.0.md).
+Live action/helper/Docker/capture gates not run in this workspace are recorded
+as unverified in the 2.0.0 notes; no tag or publication has occurred yet.
 
 ## What it does and does not do
 
@@ -28,19 +29,27 @@ standard Docker runner cell).
   the separately packaged root-only helper.
 - Optionally run bounded, metadata-only timed traffic capture for a process,
   local port, or container through the helper and fixed `bpftrace` scripts.
+- Execute explicitly confirmed, one-shot lifecycle actions from `x` in the
+  Processes lens or container detail overlay: allowlisted process signals
+  (`TERM` default, `HUP`, `INT`, `KILL` with a separate SIGKILL second
+  confirmation), pinned systemd service restarts, isolated Docker container
+  restarts, and shell-free local unmanaged restarts.
 
 **It does not:**
 
-- Send signals, stop/restart processes, attach with `ptrace`, write to inspected
-  processes, or mutate Docker containers/images/networks.
-- Capture packet payloads. Capture records endpoints, timestamps, byte counts,
-  and coverage metadata only.
+- Run lifecycle actions without explicit confirmation, retry or escalate an
+  action automatically, or log/persist action history, argv, environment
+  values, credentials, or labels.
+- Attach with `ptrace`, write otherwise to inspected processes, mutate Docker
+  beyond the single confirmed container restart POST, or capture packet
+  payloads. Capture records endpoints, timestamps, byte counts, and coverage
+  metadata only.
 - Run a daemon, listen on a socket, set a setuid bit, persist history, or save
-  capture results to disk.
+  capture/action results to disk.
 - Connect to remote hosts or Kubernetes APIs, read Docker config/context files,
   or shell out to `ps`, `procs`, `ss`, `systemctl`, `docker`, or `iproute2`.
-- Automatically re-authorize an expired/closed helper scope or grant Docker
-  group membership.
+- Automatically re-authorize an expired/closed helper scope, grant Docker group
+  membership, or escalate a local action to the root helper.
 
 ## Terminal example
 
@@ -65,7 +74,7 @@ an actionable error and ordinary browsing still works.
                                                                               |Arguments hidden — press v to reveal (may contain secrets)
                                                                               |Unit nginx.service (service owner)
 ------------------------------------------------------------------------------------------------------------------------
- 1/2  / search  f filter  Enter detail  a approve  c capture  R revoke  ? help  q quit
+ 1/2  / search  f filter  x Stop/restart (confirmed)  Enter detail  a approve  c capture  R revoke  ? help  q quit
 ```
 
 Layouts at 110 columns or wider use a master table plus right detail pane;
@@ -230,7 +239,8 @@ Two top-level lenses keep search unambiguous: **Processes** and **Ports**.
 | `a` | Approve a read-only helper session for the current target. |
 | `c` | Open timed metadata-only capture (explicit Start required). |
 | `R` | Revoke the active helper session. |
-| Container detail overlay | Esc back; `1`, `2`, `a`, `c`, `R`, `q`. |
+| `x` | Lifecycle actions: open the confirmed action modal in the Processes lens or container detail overlay. Choose an action/signal and confirm; `SIGKILL` requires a separate second confirmation. |
+| Container detail overlay | Esc back; `1`, `2`, `a`, `c`, `R`, `x`, `q`. |
 | `q`, Ctrl-C | Quit and restore terminal; Ctrl-C works in modals. |
 
 ### Approval and capture modal keys
@@ -249,6 +259,16 @@ Two top-level lenses keep search unambiguous: **Processes** and **Ports**.
 - **Capture finished/unavailable:** Esc closes while retaining results in
   memory; Backspace/Delete clears retained results and closes; arrows scroll.
   Results last only for the terminal session and are cleared on app exit.
+- **Lifecycle action modal:** action list navigation via Tab/Shift-Tab,
+  Up/Down, `j`/`k`, or `1`-`9`; Left/Right, `s`, or `1`-`4` select an
+  allowlisted signal when a process signal action is selected; Enter/`y`
+  chooses or confirms; Esc/`n` cancels. In unmanaged configuration, Tab/arrows
+  select executable, working directory, or arguments; typing edits,
+  Backspace/Delete erases, Enter reviews the request, and Esc cancels. The
+  confirmation shows target identity, elevation, and warnings; `SIGKILL`
+  requires a separate second explicit confirmation. While running, navigation
+  is blocked and `q`/Ctrl-C quits. On results, Esc closes; results and history
+  are memory-only.
 
 ### Processes lens
 
@@ -351,6 +371,94 @@ resolution (`2s`); polling never performs DNS. Port 443 alone leaves protocol
 `protocol unknown`. There is no per-request route verification; routing is
 reported unknown.
 
+## Lifecycle actions and confirmation
+
+Version 2 adds optional, explicitly confirmed, one-shot lifecycle actions in
+addition to inspection. Inspection and collection remain read-only by default;
+no action runs without the `x` action modal and an explicit confirmation. Press `x` in the Processes lens or the container detail overlay (Ports lens and
+process detail tabs do not offer actions). The modal names the exact pinned
+target identity and offers only actions allowed by its typed plan; unavailable
+actions show a fixed reason. Target identity or state changes before execution
+reject the action without sending anything.
+
+### Actions, signals, and elevation
+
+- **Stop process (signal):** `x` offers allowlisted signals `TERM` (default),
+  `HUP`, `INT`, and `KILL`; numeric signal values and other signal names are
+  rejected. Left/Right, `s`, or `1`-`4` select a signal when the process
+  signal action is selected. SIGKILL requires a separate second explicit confirmation
+  warning that it cannot be caught and kills the pinned process immediately.
+  Targets are pinned by boot ID, PID, start ticks, effective UID, and pidfd; the
+  process is revalidated before one signal is sent and there is no automatic
+  retry or escalation.
+- **Local vs helper elevation:** Actions for the operator's own UID (process
+  signal, user systemd service restart, rootless Docker container restart, and
+  unmanaged restart) run locally under the operator account (local elevation).
+  Process signals for another UID, system systemd service restarts, and
+  standard/system Docker container restarts use helper elevation through a
+  fresh one-shot action scope opened by the same sudo/helper launcher. There is
+  no automatic escalation from local to helper elevation; a helper-elevated
+  action is never retried automatically and its helper connection closes when
+  the single result arrives. Helper action scopes use protocol v2 and are
+  one-shot: grant only `action.execute`, `ping`, and `close`, absolute
+  2-minute TTL, 15-second idle timeout, and close after one `action.execute`
+  result. Read/capture scopes reject `action.execute`, and action scopes reject
+  read/capture methods. Wire version mismatches fail closed, so install
+  matching `process-manager` and `process-manager-helper` versions.
+- **Restart service:** Restarts only a confirmed `.service` owner whose systemd
+  `MainPID` matches the pinned process. User-manager services restart locally;
+  system-manager services restart through a helper-pinned system scope using
+  fixed `RestartUnit("replace")`, after re-verifying unit ownership and main
+  PID. Slices, scopes, non-owner members, and cgroup-fallback membership are
+  not offered.
+- **Restart container:** Restarts only a complete pinned container target
+  (full 64-hex container ID, `StartedAt`, init process identity, cgroup ID,
+  and network namespace inode) over an exact non-symlink Unix engine socket
+  whose path/device/inode/mode are revalidated. The isolated Docker action
+  client shares no state with the GET-only browsing client, refuses redirects
+  and proxies, never reads Docker config/context files, validates fresh
+  inspect, and sends only the fixed
+  `POST /containers/<id>/restart?t=10` (fixed 10-second stop grace). It then
+  polls bounded fresh inspect for a replacement instance. Rootless containers
+  restart locally; standard/system containers require helper elevation.
+- **Restart unmanaged command:** Offered only for an operator-owned process
+  that is neither a confirmed systemd service owner nor a container main
+  process, and always runs with local elevation under the operator account and
+  operator environment; it never invokes a shell and never escalates to the
+  helper. The modal requires an absolute executable path,
+  absolute working directory, and arguments parsed without a shell: quotes and backslash escapes
+  are literal data; unquoted pipes, redirection, globbing, command
+  substitution, and other shell metacharacters are rejected; there is no
+  variable expansion, glob expansion, or shell interpolation. The original
+  process is sent only `SIGTERM` (no `SIGKILL` escalation); cancellation before
+  the signal sends nothing, and cancellation after the signal or a non-exited
+  original prevents launch. The replacement is started only after the original
+  process is confirmed exited, directly with the executable and parsed argv,
+  no shell, null standard streams, and its own session. Once launched, the
+  replacement survives TUI exit and is not reaped or killed by the app after
+  launch; it is reaped by the app while the app runs.
+
+Every action modal shows warnings where relevant: stopping/restarting a
+container main process affects all processes in the container/PID namespace;
+container restart stops all processes in the container with the fixed 10s
+grace; helper elevation runs exactly one action through a fresh one-shot action
+scope and is never retried automatically; helper unavailability is shown inline;
+and unmanaged restart depends on operator-provided executable, directory, and
+parsed arguments without a shell or helper escalation.
+
+Helper action scopes are one-shot with an absolute 2-minute TTL and 15-second
+idle timeout. Users permitted to run the root helper can submit any allowlisted
+scope, including action scopes, directly through the sudoers rule; sudoers
+membership is the authorization boundary. TUI confirmations, including the
+separate SIGKILL second explicit confirmation, are accident prevention, not a
+security boundary.
+
+Every action result, confirmation, unmanaged argument, and target identity is
+shown in memory only for the current session. Action history, argv,
+environment values, proxy credentials, labels, and request/result details are
+never logged or persisted; results are refreshed from fresh state after an
+action. There is no automatic retry, no action history file, and no export.
+
 ## Approval, helper setup, and security model
 
 The helper is a separately packaged, root-only stdio binary; it is not setuid,
@@ -392,27 +500,47 @@ read-only/metadata-only statement, and 30-minute TTL. On confirm the TUI
 suspends the terminal, runs `/usr/bin/sudo -v`, then `/usr/bin/sudo -n -- /usr/libexec/process-manager/helper`
 with empty argv and pipes only; resume is paired on success and failure. The
 helper rejects unknown JSON fields, oversized frames, unknown methods, forged
-target fields, and target identity changes. Limits: 64 KiB request / 1 MiB
-response / 16 KiB stream event; 4 concurrent requests; 32 requests/s burst;
-30-minute absolute TTL; 60-second idle timeout; 5-second TUI ping heartbeat;
-one immutable scope per helper process. A process scope pins boot ID/PID/start
-ticks with pidfd and allows detail, threads, sockets, proxy, capture, ping,
-close. A port scope pins host netns inode/protocol/local port/bind address and
-allows sockets, capture, ping, close only. A container scope pins non-symlink
-engine socket identity, full 64-hex ID, `StartedAt`, init PID identity, cgroup
-ID, and netns inode and allows container, sockets, capture, ping, close.
-Sessions end on navigation, selection change, `R` revoke, expiry, heartbeat
-loss, helper death, or app exit; pause keeps the session and heartbeat alive but
-stops polling; restricted fields remain explicitly labeled and are never
-re-authorized automatically. A session's approval is tied to the current view
-and target, so changing selection or lens requires a new approval.
+target fields, and target identity changes. Wire protocol v2 is the only
+accepted version; mismatches fail closed. Read/capture scope limits: 64 KiB
+request / 1 MiB response / 16 KiB stream event; 4 concurrent requests;
+32 requests/s burst; 30-minute absolute TTL; 60-second idle timeout; 5-second TUI
+ping heartbeat; one immutable scope per helper process. A process scope pins
+boot ID/PID/start ticks with pidfd and allows detail, threads, sockets, proxy,
+capture, ping, close. A port scope pins host netns inode/protocol/local port/bind
+address and allows sockets, capture, ping, close only. A container scope pins
+non-symlink engine socket identity, full 64-hex ID, `StartedAt`, init PID
+identity, cgroup ID, and netns inode and allows container, sockets, capture,
+ping, close. Read/capture sessions end on navigation, selection change, `R`
+revoke, expiry, heartbeat loss, helper death, or app exit; pause keeps the
+session and heartbeat alive but stops polling; restricted fields remain
+explicitly labeled and are never re-authorized automatically. A session's
+approval is tied to the current view and target, so changing selection or lens
+requires a new approval.
+
+Helper elevation for lifecycle actions uses protocol v2 and a separate
+one-shot action scope: `open` pins exactly one helper-elevated managed action
+(process signal, system service restart, or container restart) and the grant
+allows only `action.execute`, `ping`, and `close`. The action scope has an
+absolute 2-minute TTL and 15-second idle timeout, accepts no action parameters
+or unknown fields, executes one action, returns one typed result, and then the
+helper closes the session and releases pinned descriptors. Read/capture scopes
+reject `action.execute`, and action scopes reject read/capture methods. Users
+permitted to run the root helper can submit any allowlisted scope, including
+action scopes, directly through the sudoers rule; sudoers membership is the
+authorization boundary. TUI confirmations, including the separate SIGKILL
+second explicit confirmation, are accident prevention, not a security boundary.
+No action is retried or escalated automatically.
 
 The full trust-boundary analysis, credential handling, data-retention
 statement, and residual risks (root helper reads kernel data; compromised root
 helper is root; terminal emulator trust; procfs `hidepid`; sudo config; capture
-backend privileges) are in [docs/security-model.md](docs/security-model.md).
-No data is persisted: snapshots and capture results are in memory only and
-discarded on exit; no logs, history files, or pcap files are written.
+backend privileges; action authorization and unmanaged commands) are in
+[docs/security-model.md](docs/security-model.md). No data is persisted:
+snapshots, capture results, action requests/results, unmanaged arguments, and
+target identities are in memory only and discarded on modal close or exit; no
+logs, action history, history files, or pcap files are written; argv,
+environment values, credentials, labels, and action history are never logged or
+persisted.
 
 ## Capture workflow and backend semantics
 
@@ -624,6 +752,37 @@ unverified combinations (and standard Docker container scope additionally
 requires readable container netns access as noted above). Check the release
 report before relying on an unverified combination.
 
+### Lifecycle action failures
+
+Action failures are typed, safe labels and never include untrusted command
+arguments, environment values, credentials, or labels. Nothing is retried
+automatically and local actions never escalate to the helper; refresh the view
+and re-confirm the current target identity before retrying.
+
+- `helper unavailable` (also shown as `Helper unavailable`) — the helper
+  package, executable, or sudoers rule is missing or not usable; install/repair
+  `process-manager-helper` and validate `/etc/sudoers.d/process-manager`, or
+  use a local action where offered. No elevated mutation runs.
+- `denied` (also shown as `Action denied`) — the target scope is no longer
+  valid or the helper/kernel/permission check rejected it (for example UID,
+  unit, or container mismatch, socket permission, or sudo denial). Refresh and
+  verify identity and permissions; local actions never escalate automatically
+  to the helper.
+- `process already exited` — the pinned main/init process exited before the
+  action scope opened or executed; refresh and select the current instance.
+- `identity changed` — boot ID, PID start ticks, effective UID, container
+  `StartedAt`/init/cgroup/netns, or engine socket identity no longer matches
+  the pinned target; no action is sent. Refresh and select the current target.
+- `replacement not observed` — the restart was accepted, but a successor could
+  not be confirmed within the bounded observation window or the action result
+  is incomplete; check service/container state and do not assume success.
+- `original still running; replacement not started` — unmanaged restart sent
+  `SIGTERM` but the original process was not confirmed exited, so the
+  replacement command was not launched; nothing was re-sent or escalated.
+
+Action results and history are memory-only and never logged or persisted; closing
+the modal or exiting the app discards them.
+
 ## Building and testing
 
 Default commands run as an ordinary user with no sudo, Docker, network fetches,
@@ -685,22 +844,32 @@ bash scripts/acceptance.sh
 PM_TEST_HOST=1 bash scripts/acceptance.sh
 PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock bash scripts/acceptance.sh
 PM_TEST_HELPER=1 bash scripts/acceptance.sh
+PM_TEST_ACTIONS=1 bash scripts/acceptance.sh
+PM_TEST_HELPER_ACTIONS=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/acceptance.sh
 PM_TEST_CAPTURE=1 PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock bash scripts/acceptance.sh
 PM_TEST_STRESS=1 bash scripts/acceptance.sh
 PM_TEST_HELPER=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/tests/helper-smoke.sh
+PM_TEST_HELPER_ACTIONS=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/tests/helper-actions-smoke.sh
 ```
 
 Live host comparison (`PM_TEST_HOST=1`), Docker (rootless or standard with an
-explicit Unix socket), real-helper, live-capture, and stress checks are explicit
+explicit Unix socket), real-helper, live-capture, local actions
+(`PM_TEST_ACTIONS=1`), helper actions (`PM_TEST_HELPER_ACTIONS=1` with
+`PM_HELPER_PATH` pointing at the built helper, verified to identify
+`process-manager-helper` and match the installed helper byte-for-byte before
+using the exact no-argument sudoers rule), and stress checks are explicit
 opt-ins; required gates fail on missing or mismatched environments rather than
 skipping. Live capture also requires the helper package installed with its
 sudoers rule and Docker environment variables for container-scope evidence.
 `PM_TEST_HOST`, `PM_TEST_DOCKER_MODE`, `PM_TEST_DOCKER_HOST`, `PM_TEST_HELPER`,
-`PM_TEST_CAPTURE`, and `PM_TEST_STRESS` are the acceptance gate variables.
-Packaging tests are `scripts/tests/deb-smoke.sh` and
-`scripts/tests/user-install_test.sh` (plus `debian/tests/smoke` and
-`bash scripts/check-offline-build.sh`). The default `go test ./...` never
-requires sudo, Docker mutations, or root setup.
+`PM_TEST_ACTIONS`, `PM_TEST_HELPER_ACTIONS`, `PM_TEST_CAPTURE`, and
+`PM_TEST_STRESS` are the acceptance gate variables. Packaging tests are
+`scripts/tests/deb-smoke.sh` and `scripts/tests/user-install_test.sh` (plus
+`debian/tests/smoke` and `bash scripts/check-offline-build.sh`). The default
+`go test ./...` and `scripts/acceptance.sh` fixture mode never invoke live
+action mutations, require sudo, Docker mutations, or root setup; Docker
+container restart checks run only under `PM_TEST_DOCKER_MODE` and
+`PM_TEST_DOCKER_HOST` with an explicit Unix socket.
 
 Release reporting and CI (Phase 7 Task 21):
 
@@ -729,32 +898,54 @@ release/CI toolchains should use patched Go 1.26.12+ so `govulncheck` covers
 standard-library fixes. Local Debian 13 fixture, package, rootless Docker,
 standard Docker (isolated temporary rootful engine), real-helper, capture, and
 stress gates were executed for the 1.0.0 release-candidate audit and recorded
-in the release report and [release notes](docs/release-notes-1.0.0.md).
-GitHub-hosted CI jobs (including Ubuntu standard Docker), remote self-hosted
-Debian 13 jobs, and the exact Debian 13 + standard Docker CI cell remain
-unverified until those workflows run and upload their release-report artifacts;
-unverified cells are listed in the report instead of passing implicitly.
+in the release report and [1.0.0 release notes](docs/release-notes-1.0.0.md).
+Lifecycle action gates (`PM_TEST_ACTIONS=1`, `PM_TEST_HELPER_ACTIONS=1`, and
+Docker container restart under `PM_TEST_DOCKER_MODE`/`PM_TEST_DOCKER_HOST`),
+live helper/Docker/capture/stress gates, and remote workflows not executed in
+the 2.0.0 workspace verification are recorded as unverified in
+[docs/release-notes-2.0.0.md](docs/release-notes-2.0.0.md) and the release
+report instead of passing implicitly. GitHub-hosted CI jobs (including Ubuntu
+standard Docker), remote self-hosted Debian 13 jobs, and the exact Debian 13 +
+standard Docker CI cell remain unverified until those workflows run and upload
+their release-report artifacts.
 
 ## Contributing and maintenance
 
-- **Read-only invariants:** never add signals, stop/restart, `ptrace`, writes to
-  inspected processes, Docker mutations, or payload capture to v1. Keep all
-  collectors returning value plus typed state/reason (`Measured`, `Waiting`,
-  `Stale`, `Denied`, `Unavailable`, `Exited`, `Incomplete`); a zero/empty
-  result must never represent missing/denied/stale/failed data. `ProcessID{BootID,
-  PID, StartTicks}` is the continuity key; stale view/generation results must
-  never update current rows.
+- **Read-only inspection and confirmed actions:** browsing and collection stay
+  read-only: never add `ptrace`, writes to inspected processes, Docker mutations
+  beyond the single confirmed fixed container restart POST, or payload capture.
+  Lifecycle actions exist only through the `x` confirmation modal: allowlisted
+  signals `TERM`/`HUP`/`INT`/`KILL` (`TERM` default and a separate `SIGKILL`
+  second explicit confirmation), local vs helper elevation, systemd `.service`
+  owner pinning with `RestartUnit("replace")`, isolated Docker action client
+  with fixed `POST .../restart?t=10`, and shell-free operator-account unmanaged
+  restart (no helper escalation; replacement survives TUI exit and is not
+  reaped or killed after launch, reaped by the app while the app runs). Never
+  add automatic retry or automatic escalation. Keep all collectors returning
+  value plus typed state/reason (`Measured`, `Waiting`, `Stale`, `Denied`,
+  `Unavailable`, `Exited`, `Incomplete`); a zero/empty result must never
+  represent missing/denied/stale/failed data. `ProcessID{BootID, PID,
+  StartTicks}` is the continuity key; stale view/generation results must never
+  update current rows.
 - **Untrusted display data:** sanitize C0/C1 controls, ESC, newlines, and bidi
   overrides before rendering; never log/persist raw argv, environment values,
-  labels, or terminal bytes in errors; keep argv hidden until `v` and reset on
-  target change; never pass untrusted strings to terminal title, notifications,
-  or clipboard; proxy credentials never reach screen/helper wire/logs. Respect
-  `NO_COLOR` and keep text labels for missing states.
-- **Helper and protocol:** no setuid, no daemon/socket, empty-argv sudo launch,
-  stdin/stdout framing only, allowlisted methods only; never add shell,
-  arbitrary-path, signal, or write methods. Keep scope pinning/revalidation,
-  TTL/idle/heartbeat cleanup, and frame size limits intact. Update man pages,
-  README, and `docs/security-model.md` if behavior or limits change.
+  credentials, labels, terminal bytes, action history, or action request/result
+  details in errors; keep argv hidden until `v` and reset on target change;
+  never pass untrusted strings to terminal title, notifications, or clipboard;
+  proxy credentials never reach screen/helper wire/logs. Respect `NO_COLOR` and
+  keep text labels for missing states.
+- **Helper and protocol:** wire protocol v2 only; no setuid, no daemon/socket,
+  empty-argv sudo launch, stdin/stdout framing only, allowlisted methods only.
+  Read/capture scopes keep 30-minute TTL, 60-second idle timeout, 5-second
+  heartbeat, and no `action.execute`; one-shot action scopes allow only
+  `action.execute`/`ping`/`close` with 2-minute TTL and 15-second idle timeout.
+  Sudoers membership is the action authorization boundary; TUI confirmations
+  (including the separate SIGKILL confirmation) are accident prevention, not a
+  security boundary. Never add shell, arbitrary-path, arbitrary signal/write, or
+  arbitrary Docker mutation methods. Keep scope pinning/revalidation (pidfd
+  identity, systemd unit pinning, Docker mutation isolation), TTL/idle/heartbeat
+  cleanup, and frame size limits intact. Update man pages, README, and
+  `docs/security-model.md` if behavior or limits change.
 - **Dependencies and vendoring:** tcell is pinned to upstream v3.6.0 (no v2
   fallback); Go minimum is 1.26.0. Update dependencies deliberately via
   `go get module@version`, `go mod tidy`, review license compatibility against
@@ -771,23 +962,27 @@ unverified cells are listed in the report instead of passing implicitly.
   package names/helper path/sudoers rule synchronized with code and tests;
   `scripts/tests/docs_test.sh` checks these. Do not create or commit
   `docs/superpowers/` or local planning notes.
-- **Release checklist (v1.0.0, Phase 7):** clean checkout with Go 1.26+; run
-  default suite, race, vet, `gofmt -l .`, `govulncheck ./...`, license/docs
-  checks, offline vendored build; build `.deb` pair with `scripts/build-deb.sh`
-  and test install/PTY/purge (`scripts/tests/deb-smoke.sh`, `debian/tests/smoke`);
-  build per-user tarball with `make package-user` and test
+- **Release checklist (v2.0.0):** clean checkout with Go 1.26+; run default
+  suite, race, vet, `gofmt -l .`, `govulncheck ./...`, license/docs checks,
+  offline vendored build; build `.deb` pair with `scripts/build-deb.sh` and test
+  install/PTY/purge (`scripts/tests/deb-smoke.sh`, `debian/tests/smoke`); build
+  per-user tarball with `make package-user` and test
   `scripts/tests/user-install_test.sh`; run `scripts/acceptance.sh` default plus
-  required live Docker/helper/capture/stress gates and record unverified
-  combinations in the release report with `scripts/release-report.sh` (see
-  `docs/release-report-template.md`); re-read the sudoers rule with `visudo`,
-  confirm no setuid/daemon/socket and no residual helper/bpftrace processes;
-  update `THIRD_PARTY_NOTICES.md`, `debian/copyright`, README/man pages,
-  `docs/security-model.md`, `docs/performance.md`, `debian/changelog`/version,
-  release notes, and `SOURCE_DATE_EPOCH`; publish checksums and the release
-  report; tag `v1.0.0` only after all required gates pass with no hidden skips
-  and any unverified external CI cells are explicitly recorded. Historical
-  evidence and local planning notes under `docs/local_docs/` are intentionally
-  ignored by Git.
+  required live Docker/helper/capture/stress/action gates
+  (`PM_TEST_ACTIONS=1`, `PM_TEST_HELPER_ACTIONS=1` with matching
+  `PM_HELPER_PATH`, and Docker container restart with `PM_TEST_DOCKER_MODE` and
+  `PM_TEST_DOCKER_HOST`, plus `scripts/tests/helper-smoke.sh` and
+  `scripts/tests/helper-actions-smoke.sh` where authorized) and record every
+  unverified live gate/combination in the release report with
+  `scripts/release-report.sh` (see `docs/release-report-template.md`); re-read
+  the sudoers rule with `visudo`, confirm no setuid/daemon/socket and no
+  residual helper/bpftrace processes; update `THIRD_PARTY_NOTICES.md`,
+  `debian/copyright`, README/man pages, `docs/security-model.md`,
+  `docs/performance.md`, `debian/changelog`/version, release notes, and
+  `SOURCE_DATE_EPOCH`; publish checksums and the release report; tag `v2.0.0`
+  only after all required gates pass with no hidden skips and any unverified
+  external CI cells are explicitly recorded. Historical evidence and local
+  planning notes under `docs/local_docs/` are intentionally ignored by Git.
 
 ## License
 

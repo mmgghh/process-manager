@@ -1,6 +1,6 @@
 .TH PROCESS-MANAGER 1 "2026-12-23" "process-manager" "User Commands"
 .SH NAME
-process-manager \- read-only terminal inspector for local processes, sockets, Docker port mappings, and proxy indicators
+process-manager \- terminal inspector for local processes, sockets, Docker port mappings, and proxy indicators with confirmed lifecycle actions
 .SH SYNOPSIS
 .B process-manager
 .RI [ \-\-version | \-\-help ]
@@ -24,17 +24,25 @@ or
 .BR iproute2 ,
 and it never reads Docker configuration or context files.
 .PP
-The program is strictly read-only. It sends no signals, attaches no tracer
-with
+Inspection and collection remain read-only by default: the program attaches no
+tracer with
 .BR ptrace (2),
-writes nothing to inspected processes, performs no Docker mutations, and
-captures no packet payload. It keeps no daemon, listening socket, history,
-or persisted capture data.
+writes nothing to inspected processes, uses a GET-only Docker browsing client,
+and captures no packet payload. Version 2 adds explicitly confirmed, one-shot
+lifecycle actions launched only from the
+.B x
+action modal: allowlisted process signals (TERM default, HUP, INT, and KILL
+with a separate SIGKILL second explicit confirmation), pinned systemd service
+restarts, isolated Docker container restarts, and shell-free unmanaged
+restarts. There is no automatic retry or automatic escalation, and no action
+history is logged or persisted. It keeps no daemon, listening socket, history,
+action history, or persisted capture/action data.
 .PP
 Two top-level lenses keep search unambiguous: Processes searches reported
 name, executable path, and arguments; Ports searches local TCP/UDP ports and
-Docker bindings. Optional administrator-approved restricted reads and timed
-metadata-only capture use the separately packaged
+Docker bindings. Optional administrator-approved restricted reads, timed
+metadata-only capture, and one-shot helper action scopes use the separately
+packaged
 .BR process-manager-helper (8)
 through an exact no-argument
 .B sudo
@@ -152,8 +160,32 @@ Open the timed capture configuration modal.
 .B R
 Revoke the active helper session.
 .TP
+.B x
+Open the lifecycle action modal in the Processes lens or container detail
+overlay. The modal names the pinned target identity, offers only typed plan
+actions, shows fixed elevation and warnings, and rejects targets whose
+identity or state changed before execution. Ports lens and process detail tabs
+do not offer actions.
+.TP
 .B q, Ctrl-C
 Quit and restore the terminal. Ctrl-C also works in modals.
+.SS Lifecycle action modal
+.TP
+.B Enter, y, Y
+Choose the selected action or unmanaged configuration, advance to
+confirmation, and confirm the displayed request. For SIGKILL this opens a
+separate second confirmation that must again be confirmed with Enter or y;
+Esc or n cancels.
+.TP
+.B n, N, Esc
+Cancel the modal or second confirmation without sending an action. While the
+action runs, navigation is blocked and only q or Ctrl-C quits.
+.TP
+.B Tab, Shift-Tab, Up, Down, j, k, 1-9
+Move among offered actions. Left/Right, s, or 1-4 select an allowlisted signal
+when a process signal action is selected. In unmanaged configuration,
+Tab/arrows select executable, working directory, or arguments; typing edits,
+Backspace/Delete erases, and Enter reviews the request.
 .SS Approval modal
 .TP
 .B y, Y, Enter
@@ -195,7 +227,7 @@ Scroll the running or finished flow table.
 .B Backspace, Delete
 On a finished or unavailable capture view, clear retained results and close.
 .SS Container detail overlay
-Esc returns to the previous target. Keys 1, 2, a, c, R, and q work as above.
+Esc returns to the previous target. Keys 1, 2, a, c, R, x, and q work as above.
 .SH LENSES AND SEMANTICS
 .SS Processes
 Rows show PID, CPU percentage, RSS, user, Linux state, systemd unit or
@@ -310,9 +342,89 @@ separately configures otherwise; !use_pty applies only to this command so the
 stdio protocol is not wrapped in a pseudo-terminal. Administrators may adapt
 the group instead of %sudo and should validate changes with
 .BR "visudo \-cf" .
+Users permitted to run the root helper can submit any allowlisted scope,
+including one-shot action scopes, directly through the sudoers rule and not
+only through this TUI; sudoers membership is the authorization boundary. TUI
+confirmations, including the separate SIGKILL confirmation, are accident
+prevention, not a security boundary.
+.PP
+Helper action elevation uses wire protocol v2 and a fresh one-shot action
+scope: open pins exactly one helper-elevated managed action, the grant allows
+only action.execute, ping, and close, the scope has a 2-minute absolute TTL and
+a 15-second idle timeout, and one action.execute result closes the session and
+releases pinned descriptors. Read/capture scopes reject action.execute, and
+action scopes reject read/capture methods. Wire version mismatches fail closed,
+so install matching main and helper package versions. No action is retried or
+escalated automatically.
 See
 .BR process-manager-helper (8)
 and the security model for details, allowed operations, and residual risks.
+.SH LIFECYCLE ACTIONS
+Version 2 adds explicit-confirmation, one-shot lifecycle actions; inspection
+and collection remain read-only by default. Press x in the Processes lens or
+the container detail overlay. The modal pins the exact target identity and
+offers only actions allowed by the typed plan; target identity or state
+changes before execution reject the action without sending anything. Only
+local elevation (operator account) or helper elevation through a fresh
+one-shot action scope is used; there is no automatic escalation and no
+automatic retry.
+.PP
+Stop process sends one allowlisted signal to a pinned process (boot ID, PID,
+kernel start ticks, effective UID, pidfd): TERM (default), HUP, INT, or KILL.
+Numeric signal values and other names are rejected. SIGKILL requires a separate second explicit confirmation
+warning that it cannot be caught and kills the pinned process immediately. The
+process is revalidated before the signal and never signaled by PID alone or
+retried automatically.
+.PP
+Restart service is offered only for a confirmed systemd .service owner whose
+main PID matches the pinned process. User-manager services restart locally;
+system-manager services restart through a helper action scope pinned to the
+system manager, revalidating unit ownership and the main process/pidfd, using
+fixed RestartUnit("replace") and bounded replacement observation. Slices,
+scopes, non-owner members, and cgroup-fallback membership are unavailable.
+.PP
+Restart container requires a complete pinned container target (full 64-hex
+container ID, StartedAt, init process identity/pidfd, cgroup ID, and network
+namespace inode), an exact non-symlink Unix engine socket whose
+path/device/inode/mode are revalidated, and fresh inspect matching that target.
+Rootless containers restart locally; standard/system containers require helper
+elevation. The isolated Docker action client shares no state with the GET-only
+browsing client, refuses redirects and proxies, never reads Docker config or
+context files, and sends only fixed POST
+/containers/<id>/restart?t=10 (fixed 10-second stop grace) before bounded
+fresh-inspect polling for a replacement. A warning states that container
+restart stops all processes in the container.
+.PP
+Restart unmanaged command is offered only for an operator-owned process that
+is not a confirmed systemd service owner or container main process, and is
+always local elevation under the operator account and operator environment; it
+never uses a shell and never escalates to the helper. The executable and
+working directory must be absolute (absolute executable path and
+absolute working directory fields). Arguments are parsed without a shell:
+quotes and backslash escapes are literal data, and unquoted pipes,
+redirection, globbing, command substitution, variable expansion, and other
+shell metacharacters are rejected. The original receives only SIGTERM (no KILL
+escalation); cancellation before the signal sends nothing, and cancellation
+after the signal or a non-exited original prevents launch. The replacement is
+launched directly with parsed argv only after the original process is
+confirmed exited, with null standard streams and its own session. Once
+launched, the replacement survives TUI exit and is not reaped or killed by the
+app after launch; while the app runs it reaps the child and records the
+replacement identity in memory.
+.PP
+Action warnings cover container main-process impact, fixed 10s container
+restart grace, helper elevation one-shot no-retry behavior, helper
+unavailability, and unmanaged command dependence on operator-provided
+executable/directory/arguments without shell or helper escalation. Action
+results, requests, unmanaged arguments, target identities, argv, environment
+values, credentials, labels, and history are memory-only and
+never logged or persisted; results are discarded when the modal closes or the
+app exits.
+.PP
+Helper action scopes are one-shot with a 2-minute absolute TTL and a
+15-second idle timeout; users permitted to run the root helper can submit
+allowlisted action scopes directly, so sudoers membership is the authorization
+boundary and TUI confirmations are accident prevention, not a security boundary.
 .SH CAPTURE
 Capture is opt-in and starts only from c and an explicit Start action. It
 requires the approved helper and a fixed root-owned
@@ -466,10 +578,18 @@ error.
 Unknown or unexpected argument, or stdin/stdout is not a TTY in interactive
 mode.
 .SH LIMITATIONS
-Read-only v1 covers one local Debian 13 host from a local terminal or SSH, not
-remote hosts or Kubernetes APIs. It has no signals, stop/restart, ptrace,
-process writes, Docker mutation, or payload capture. It has no persistent
-daemon, listening socket, history, or on-disk capture store.
+Version 2 covers one local Debian 13 host from a local terminal or SSH, not
+remote hosts or Kubernetes APIs. Inspection and collection remain read-only by
+default; lifecycle actions are limited to the explicitly confirmed modal
+allowlist (TERM/HUP/INT/KILL signals with a separate SIGKILL second explicit
+confirmation, pinned systemd service restart, fixed isolated Docker container
+restart POST, and shell-free local unmanaged restart). It has no ptrace attach,
+arbitrary process writes, Docker mutation beyond that fixed container restart,
+payload capture, automatic retry, or automatic escalation. It has no persistent
+daemon, listening socket, history, action history, or on-disk capture/action
+store. Unmanaged replacement processes survive TUI exit and are not reaped or
+killed by the app after launch; while the app runs they are reaped and the
+replacement identity is recorded in memory only.
 .PP
 Other users' procfs fields, smaps details, environments, threads, and file
 descriptor ownership can be denied by normal Unix permissions, hidepid mount

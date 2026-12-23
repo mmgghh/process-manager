@@ -1,3 +1,37 @@
+process-manager (2.0.0) unstable; urgency=medium
+
+  * process-manager 2.0.0 release placeholder (not tagged or published).
+  * Add explicitly confirmed, one-shot lifecycle actions from the x action
+    modal in the Processes lens and container detail overlay: allowlisted
+    process signals TERM (default), HUP, INT, and KILL with a separate SIGKILL
+    second confirmation; pinned systemd .service restarts using fixed
+    RestartUnit("replace"); isolated Docker container restarts using fixed
+    POST /containers/<id>/restart?t=10 with 10-second stop grace; and
+    shell-free local unmanaged restarts under the operator account/environment
+    (absolute executable/directory, parsed args without expansion/globbing,
+    SIGTERM only, cancel-before-stop, launch only after original confirmed
+    exited; replacement survives TUI exit and is not reaped/killed after
+    launch, reaped while the app runs).
+  * Add helper wire protocol v2 and one-shot helper action scopes (2-minute
+    absolute TTL, 15-second idle timeout, action.execute/ping/close only,
+    single typed result then session close); helper elevation policy covers
+    other-UID process signals, system-manager service restarts, and
+    standard/system Docker container restarts with no automatic retry or
+    automatic escalation. Sudoers membership is the action authorization
+    boundary; TUI confirmations including SIGKILL are accident prevention, not
+    a security boundary.
+  * Add lifecycle action warnings, README troubleshooting for action failures,
+    action results/history memory-only with no logging or persistence of
+    argv/environment/credentials/labels/action history, and opt-in gates
+    PM_TEST_ACTIONS=1 and PM_TEST_HELPER_ACTIONS=1 (with PM_HELPER_PATH).
+  * Update README, security model, man pages, AGENTS.md, release notes 2.0.0,
+    and docs test assertions; qualify v1 "never sends signals / no stop/restart"
+    claims as superseded by the v2 explicit-confirmation model. No tag or
+    publication yet; unrun live helper/action/Docker/capture/stress gates are
+    recorded as unverified.
+
+ -- Mohammad <mmgghh@users.noreply.github.com>  Wed, 23 Dec 2026 00:00:00 +0000
+
 process-manager (1.0.0) unstable; urgency=medium
 
   * process-manager 1.0.0 release.

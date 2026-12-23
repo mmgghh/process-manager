@@ -38,6 +38,13 @@ must_section() {
   fi
 }
 
+must_not_contain() {
+  local file="$1" needle="$2"
+  if grep -Fq -- "$needle" "$file"; then
+    fail "$file still contains stale text: $needle"
+  fi
+}
+
 for f in \
   README.md \
   THIRD_PARTY_NOTICES.md \
@@ -72,6 +79,7 @@ for heading in \
   "### Ports lens" \
   "### Docker semantics and rootless vs standard caveats" \
   "### Proxy semantics" \
+  "## Lifecycle actions and confirmation" \
   "## Approval, helper setup, and security model" \
   "## Capture workflow and backend semantics" \
   "## Troubleshooting" \
@@ -87,6 +95,13 @@ for pattern in 'read-only' 'signals' 'ptrace' 'Docker' 'payload' 'daemon' 'setui
   must_match README.md "$pattern"
 done
 pass "README states read-only scope and non-goals"
+
+# V2 lifecycle actions replace the old v1 no-signals invariant claims.
+must_not_contain README.md "Send signals, stop/restart processes, attach with"
+must_not_contain README.md "never add signals, stop/restart"
+must_not_contain docs/security-model.md "It never sends signals"
+must_not_contain packaging/process-manager.1 "It sends no signals"
+must_not_contain packaging/process-manager-helper.8 "It does not provide signals"
 
 # Terminal example.
 for needle in "Process Inspector" "[1 Processes] [2 Ports]" "Details · 101 nginx" "Arguments hidden" "1/2  / search"; do
@@ -178,6 +193,47 @@ if [[ -f debian/process-manager-helper.sudoers ]]; then
 fi
 pass "helper path, sudoers rule, limits, and security model references agree across docs"
 
+# Lifecycle actions, confirmation, elevation, warnings, and helper boundary.
+for needle in \
+  'Press `x`' \
+  "Processes lens" \
+  "container detail overlay" \
+  "TERM" \
+  "HUP" \
+  "INT" \
+  "KILL" \
+  "SIGKILL requires a separate second explicit confirmation" \
+  "local elevation" \
+  "helper elevation" \
+  "one-shot action scope" \
+  "2-minute" \
+  "15-second" \
+  'RestartUnit("replace")' \
+  "restart?t=10" \
+  "10-second stop grace" \
+  "without a shell" \
+  "absolute executable path" \
+  "absolute working directory" \
+  "quotes and backslash escapes" \
+  "globbing" \
+  "operator environment" \
+  "confirmed exited" \
+  "survives TUI exit" \
+  "not reaped or killed" \
+  "reaped by the app while the app runs" \
+  "authorization boundary" \
+  "accident prevention" \
+  "never logged or persisted" \
+  "no automatic retry" \
+  "no automatic escalation" \
+  "Every action modal shows warnings"; do
+  must_contain README.md "$needle"
+done
+for pattern in 'protocol v2' 'action\.execute' 'SIGTERM'; do
+  must_match README.md "$pattern"
+done
+pass "README documents confirmed lifecycle actions, signals, elevation, warnings, unmanaged rules, and protocol v2"
+
 # Capture workflow, byte semantics, backend, coverage/drops, opt-in.
 for needle in \
   "bpftrace" \
@@ -212,7 +268,8 @@ for heading in \
   "### Denied procfs fields / restricted details" \
   "### Missing or denied Docker socket" \
   "### Missing helper or sudoers" \
-  "### Missing or denied capture backend"; do
+  "### Missing or denied capture backend" \
+  "### Lifecycle action failures"; do
   must_section README.md "$heading"
 done
 for needle in \
@@ -227,7 +284,16 @@ for needle in \
   "Authorization denied"; do
   must_contain README.md "$needle"
 done
-pass "README troubleshooting covers procfs, Docker, helper/sudoers, and capture failures"
+for needle in \
+  "helper unavailable" \
+  "denied" \
+  "process already exited" \
+  "identity changed" \
+  "replacement not observed" \
+  "original still running; replacement not started"; do
+  must_contain README.md "$needle"
+done
+pass "README troubleshooting covers procfs, Docker, helper/sudoers, capture, and lifecycle action failures"
 
 # Quick-start command contracts (Task 18/19 naming and planned placeholders).
 for needle in \
@@ -266,9 +332,13 @@ for needle in \
   "PM_TEST_DOCKER_MODE" \
   "PM_TEST_DOCKER_HOST" \
   "PM_TEST_HELPER" \
+  "PM_TEST_ACTIONS" \
+  "PM_TEST_HELPER_ACTIONS" \
+  "PM_HELPER_PATH" \
   "PM_TEST_CAPTURE" \
   "PM_TEST_STRESS" \
   "scripts/tests/helper-smoke.sh" \
+  "scripts/tests/helper-actions-smoke.sh" \
   "scripts/tests/docs_test.sh" \
   "scripts/tests/licenses_test.sh" \
   "shellcheck scripts/*.sh scripts/tests/*.sh" \
@@ -297,6 +367,7 @@ for heading in \
   "## Untrusted inputs" \
   "## Credential handling" \
   "## Data retention" \
+  "## Lifecycle action model" \
   "## Helper scope and authority limits" \
   "## Residual risks"; do
   must_section docs/security-model.md "$heading"
@@ -315,7 +386,32 @@ for pattern in \
   'no.*persistent|none'; do
   must_match docs/security-model.md "$pattern"
 done
-pass "security model covers trust boundaries, inputs, credentials, retention, helper limits, and residual risks"
+for needle in \
+  "one-shot action scope" \
+  "2-minute absolute TTL" \
+  "15-second idle timeout" \
+  "authorization boundary" \
+  "accident prevention" \
+  "never logged or persisted" \
+  "Docker mutation isolation" \
+  'RestartUnit("replace")' \
+  "restart?t=10" \
+  "pidfd"; do
+  must_contain docs/security-model.md "$needle"
+done
+for pattern in \
+  'protocol v2' \
+  'no automatic escalation|never.*automatically.*escalat' \
+  'systemd unit pinning' \
+  'survives TUI exit' \
+  'not reaped or killed' \
+  'reaped while' \
+  'SIGTERM' \
+  'sudoers membership' \
+  'never logged or persisted'; do
+  must_match docs/security-model.md "$pattern"
+done
+pass "security model covers trust boundaries, inputs, credentials, retention, lifecycle actions, helper limits, and residual risks"
 
 # Source-of-truth CLI flags, helper path, sudo path, constants.
 must_contain cmd/process-manager/main.go "Usage: process-manager [--version] [--help]"
@@ -482,7 +578,71 @@ for needle in \
     fail "man8 missing required text after roff hyphen normalization: $needle"
   fi
 done
-pass "man pages cover keys, environment, helper setup/operations, audit, and capture semantics"
+grep -Eq '^\.SH LIFECYCLE ACTIONS$' packaging/process-manager.1 ||
+  fail "man1 missing .SH LIFECYCLE ACTIONS"
+for needle in \
+  "TERM" \
+  "HUP" \
+  "INT" \
+  "KILL" \
+  "SIGKILL requires a separate second explicit confirmation" \
+  "local elevation" \
+  "helper elevation" \
+  "one-shot action scope" \
+  "2-minute" \
+  "15-second" \
+  'RestartUnit("replace")' \
+  "restart?t=10" \
+  "10-second stop grace" \
+  "absolute executable" \
+  "absolute working directory" \
+  "without a shell" \
+  "quotes and backslash escapes" \
+  "globbing" \
+  "operator environment" \
+  "confirmed exited" \
+  "survives TUI exit" \
+  "not reaped or killed" \
+  "authorization boundary" \
+  "accident prevention" \
+  "never logged or persisted" \
+  "no automatic escalation" \
+  "no automatic retry" \
+  "warnings"; do
+  if ! grep -Fq -- "$needle" <<<"$man1_text"; then
+    fail "man1 missing lifecycle action text after roff hyphen normalization: $needle"
+  fi
+done
+for pattern in 'protocol v2' 'action\.execute' 'SIGTERM'; do
+  if ! grep -Eiq -- "$pattern" <<<"$man1_text"; then
+    fail "man1 missing lifecycle action pattern:$pattern"
+  fi
+done
+must_not_contain packaging/process-manager.1 "no signals, stop/restart"
+for needle in \
+  "Version is 2" \
+  "protocol v2" \
+  "action.execute" \
+  "one-shot" \
+  "2-minute" \
+  "15-second" \
+  'RestartUnit("replace")' \
+  "restart?t=10" \
+  "10-second" \
+  "64-character" \
+  "non-symlink" \
+  "pidfd" \
+  "authorization boundary" \
+  "accident prevention" \
+  "never logged or persisted" \
+  "no persistent audit log" \
+  "unmanaged"; do
+  if ! grep -Fq -- "$needle" <<<"$man8_text"; then
+    fail "man8 missing lifecycle action text after roff hyphen normalization: $needle"
+  fi
+done
+must_not_contain packaging/process-manager-helper.8 "Version is 1"
+pass "man pages cover keys, environment, helper setup/operations, lifecycle actions, audit, and capture semantics"
 
 if command -v groff >/dev/null 2>&1; then
   tmp_groff_err="$(mktemp)"
@@ -514,6 +674,40 @@ for file in README.md docs/security-model.md packaging/process-manager.1 packagi
   must_contain "$file" "0001-capture-backend.md"
 done
 pass "ADR 0001 and docs capture backend/version/byte-scope references agree"
+
+# AGENTS.md current invariants and repository release metadata.
+for needle in \
+  "explicitly confirmed" \
+  "one-shot action scope" \
+  "2-minute" \
+  "15-second" \
+  "authorization boundary" \
+  "accident prevention" \
+  "survives TUI exit"; do
+  must_contain AGENTS.md "$needle"
+done
+must_not_contain AGENTS.md "v1 is strictly read-only: no signals/stop/restart"
+must_not_contain AGENTS.md "never add shell, arbitrary-path, signal, or write methods"
+must_have_file docs/release-notes-2.0.0.md
+for needle in \
+  "2.0.0" \
+  '`x` action modal' \
+  "SIGKILL" \
+  "protocol v2" \
+  "2-minute" \
+  "15-second" \
+  "authorization boundary" \
+  "accident prevention" \
+  "survives TUI exit" \
+  "never logged or persisted" \
+  "PM_TEST_ACTIONS" \
+  "PM_TEST_HELPER_ACTIONS" \
+  "PM_TEST_HELPER" \
+  "unverified"; do
+  must_contain docs/release-notes-2.0.0.md "$needle"
+done
+must_contain debian/changelog "process-manager (2.0.0)"
+pass "AGENTS.md invariants, 2.0.0 release notes, and changelog entry present"
 
 # Makefile and CI wiring for docs/license checks.
 for target in docs licenses notices; do

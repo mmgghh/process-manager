@@ -1,6 +1,6 @@
 .TH PROCESS-MANAGER-HELPER 8 "2026-12-23" "process-manager-helper" "System Administration"
 .SH NAME
-process-manager-helper \- root-only stdio helper for administrator-approved scoped reads and metadata-only capture
+process-manager-helper \- root-only stdio helper for administrator-approved scoped reads, metadata-only capture, and one-shot confirmed actions
 .SH SYNOPSIS
 .B process-manager-helper
 .RI [ \-\-version ]
@@ -15,9 +15,11 @@ is the optional, separately packaged root-only companion to
 It is installed at
 .B /usr/libexec/process-manager/helper
 and is not setuid, has no daemon, opens no listening socket, and invokes no
-shell. Serving mode speaks a bounded length-prefixed JSON protocol over
-stdin/stdout, owns exactly one immutable typed scope per helper process, and
-exits when the session closes, expires, becomes idle, or stdin reaches EOF.
+shell. Serving mode speaks a bounded length-prefixed JSON protocol (version 2)
+over stdin/stdout, owns exactly one immutable typed scope per helper process,
+and exits when the session closes, expires, becomes idle, or stdin reaches EOF.
+Scopes cover scoped reads, metadata-only capture, or one helper-elevated
+confirmed action.
 stdout carries protocol frames only; diagnostics go to stderr as stable text
 without process data, arguments, environment values, or user-supplied paths.
 .PP
@@ -66,6 +68,12 @@ administrator separately configures otherwise. The command-specific
 overrides Debian 13 sudo's default pseudo-terminal wrapping so the stdio
 protocol is not corrupted; do not apply it globally.
 .PP
+Users permitted to run the root helper can submit any allowlisted scope,
+including one-shot action scopes, directly through this sudoers rule and not
+only through the TUI. Sudoers membership is therefore the authorization
+boundary; TUI confirmations, including the separate SIGKILL confirmation, are
+accident prevention, not a security boundary.
+.PP
 Validate every sudoers edit and installation with:
 .PP
 .nf
@@ -83,7 +91,7 @@ which should print nothing. Running the helper directly without sudo in
 serving mode as a non-root user must fail with a root-required diagnostic.
 .SH PROTOCOL AND SECURITY MODEL
 The wire protocol uses 4-byte big-endian length framing followed by UTF-8
-strict JSON. Version is 1. Unknown JSON fields, trailing data, malformed
+strict JSON. Version is 2. Unknown JSON fields, trailing data, malformed
 envelopes, and protocol version mismatches are rejected; a version mismatch
 fails closed. Limits are 64 KiB per request, 1 MiB per response, 16 KiB per
 stream event, at most 4 concurrent requests, and a 32 request/second burst
@@ -91,7 +99,7 @@ limit. stdout is protocol-only; the helper never writes logs or diagnostics
 there.
 .PP
 Requests use the envelope
-{"v":1,"id":<uint64>,"method":"...","session":"...","params":{...}}.
+{"v":2,"id":<uint64>,"method":"...","session":"...","params":{...}}.
 Allowlisted methods are:
 .BR open ,
 .BR detail ,
@@ -101,6 +109,7 @@ Allowlisted methods are:
 .BR container ,
 .BR capture.start ,
 .BR capture.stop ,
+.BR action.execute ,
 .BR ping ,
 and
 .BR close .
@@ -109,22 +118,34 @@ is the only method that creates state and must not include a session; it
 requires exactly one complete, internally consistent target and creates one
 immutable session. After open, no client method accepts a target identifier:
 all target data comes from the pinned session, and forged fields such as pid,
-netns, path, or capture target overrides are rejected before any lookup. There
-is no shell, arbitrary-file-read, arbitrary-path, signal, write, or Docker
-mutation method.
+netns, path, or capture/action target overrides are rejected before any lookup.
+There is no shell, arbitrary-file-read, arbitrary-path, arbitrary signal/write,
+or arbitrary Docker mutation method; the only mutation method is
+.BR action.execute .
+.PP
+Action scopes are one-shot and grant only action.execute, ping, and close. An
+open with an action target must name exactly one helper-elevated managed action
+(process signal, system-manager service restart, or container restart); local
+elevation and unmanaged restart commands are rejected. action.execute accepts
+no parameters (unknown fields and overrides are rejected), executes exactly one
+action, returns one typed result, and closes the session and releases pinned
+descriptors. Read/capture scopes reject action.execute, and action scopes
+reject read/capture methods. Action scopes have a 2-minute absolute TTL and
+15-second idle timeout. Wire protocol v2 mismatches fail closed.
 .PP
 Session termination closes descriptors and cancels/reaps capture synchronously
-on any terminal condition: explicit close, navigation or selection change from
-the TUI, revoke key R, expiry, idle timeout, heartbeat failure, helper death,
-stdin EOF, stdout write failure, or termination signal. At most one session
-exists per helper process. The TUI sends a 5-second ping heartbeat while a
-session is active; pausing the watch loop keeps the session and heartbeat
-alive while stopping data polling. The helper never auto-renews or re-opens a
-scope.
+on any terminal condition: explicit close, action result or error, navigation
+or selection change from the TUI, revoke key R, expiry, idle timeout, heartbeat
+failure, helper death, stdin EOF, stdout write failure, or termination signal.
+At most one session exists per helper process. The TUI sends a 5-second ping
+heartbeat while a read/capture session is active; pausing the watch loop keeps
+the session and heartbeat alive while stopping data polling. The helper never
+auto-renews or re-opens a scope.
 .SH ALLOWED OPERATIONS AND SCOPES
 .TP
 .B open
-Validate and pin one immutable target of kind process, port, or container.
+Validate and pin one immutable target of kind process, port, container, or
+one-shot action.
 Reject incomplete, ambiguous, unknown, or mismatched fields with stable error
 codes.
 .TP
@@ -154,12 +175,50 @@ inspect/list calls over that socket without consulting DOCKER_HOST, proxy
 variables, or Docker config/context files. Allowed operations: container,
 sockets, capture.start, capture.stop, ping, close. Restarted, stopped, removed,
 identity-changed, cgroup-mismatched, or netns-mismatched containers are rejected.
+.TP
+.B Action scope
+One-shot scope created by open with exactly one helper-elevated managed action.
+Requires helper elevation; rejects local elevation and unmanaged restarts.
+Allowed operations: action.execute, ping, close. action.execute accepts no
+parameters, executes once, returns one typed result, and closes the session and
+releases pinned descriptors. The action scope closes on result, error,
+cancellation, expiry, idle timeout, or client EOF.
+.TP
+.B Action: process signal
+Pins boot ID, PID, kernel start ticks, pidfd, and effective UID. Accepts only
+allowlisted TERM, HUP, INT, or KILL; revalidates identity, effective UID, and
+pidfd before sending one signal. No retry, no second signal, and no PID-only
+signaling. The SIGKILL second explicit confirmation is a TUI accident
+prevention step, not a helper authorization boundary.
+.TP
+.B Action: systemd service restart
+System manager only (system scope); user-manager services restart locally in
+the TUI. Pins a .service unit name and main process identity/pidfd; verifies
+GetUnitByPID and MainPID match the pinned process and revalidates identity
+before calling fixed RestartUnit("replace") through the pinned system manager,
+followed by bounded replacement observation. Errors include unit mismatch,
+main process mismatch, permission denied, unit unavailable, or process
+exited/identity changed.
+.TP
+.B Action: container restart
+Pins full 64-character hexadecimal container ID, StartedAt, init process
+identity/pidfd, cgroup v2 ID, network namespace inode, and exact non-symlink
+Unix engine socket path/device/inode/mode. Verifies fresh Docker inspect
+matches all pinned fields, rechecks socket identity and process identity, and
+uses an isolated Docker action client that shares no state with the GET-only
+browser, refuses redirects and proxies, never consults DOCKER_HOST, Docker
+config/context files, or proxy variables, and sends only fixed POST
+/containers/<id>/restart?t=10 with a fixed 10-second stop grace, followed by
+bounded replacement observation. No other Docker mutation is available.
 .PP
-Sessions expire at the absolute 30-minute TTL, after 60 seconds without an
-allowed request, or immediately when the pinned target exits or changes.
-Descriptors (pidfd, network namespace fd, Docker client) and any capture
-process group are released on close. Errors use stable codes and short safe
-messages; raw client input, process strings, and backend output are not echoed.
+Read/capture sessions expire at the absolute 30-minute TTL or after 60 seconds
+without an allowed request. Action sessions expire at the 2-minute absolute TTL,
+after 15-second idle timeout, and close immediately after one action.execute
+result or error. All sessions close immediately when the pinned target exits or
+changes. Descriptors (pidfd, network namespace fd, Docker client) and any
+capture process group are released on close. Errors use stable codes and short
+safe messages; raw client input, process strings, and backend output are not
+echoed.
 .SH CAPTURE BACKEND DEPENDENCY
 Timed capture is available only through an approved session's capture.start
 method. The provider is fixed to the external root-owned executable
@@ -272,36 +331,46 @@ protocol server failed.
 .B 2
 Unknown or unexpected argument (usage diagnostic on stderr).
 .SH AUDIT NOTES
-Version 1 has no persistent audit log, history database, or capture store. The
-TUI shows the target scope, allowed operations, read-only/metadata-only
-statement, TTL, active-session badge, and inline restricted state before and
-during use. Standard sudo/PAM authentication is recorded by the host's sudo
-audit facilities (for example /var/log/auth.log), not by this helper.
+Version 2 has no persistent audit log, history database, capture store, or
+action history. The TUI shows the target scope, allowed operations,
+read-only/metadata-only or confirmed-action statement, TTL/elevation/warnings
+before and during use; action results and confirmations are memory-only. Action
+requests, results, unmanaged arguments, argv, environment values, credentials,
+labels, and action history are never logged or persisted. Standard sudo/PAM
+authentication is recorded by the host's sudo audit facilities (for example
+/var/log/auth.log), not by this helper.
 Administrators should review /etc/sudoers.d/process-manager after package
 installation or edits, validate it with visudo -cf, confirm mode 0440
 root:root, keep the executable root-owned and non-setuid, and restrict the
-sudoers group and NOPASSWD overrides to intended administrators. Because the
-helper runs as root, review package updates and the tested bpftrace/kernel
-combination; see docs/security-model.md for trust boundaries and residual
-risks. After use, verify no helper process remains (it must exit when stdin
-closes or the TUI quits) and no bpftrace process group remains.
+sudoers group and NOPASSWD overrides to intended administrators. Users
+permitted to run the root helper can submit allowlisted action scopes directly;
+sudoers membership is the authorization boundary, and TUI confirmations are
+accident prevention, not a security boundary. Because the helper runs as root,
+review package updates and the tested bpftrace/kernel combination; see
+docs/security-model.md for trust boundaries and residual risks. After use,
+verify no helper process remains (it must exit when stdin closes, an action
+completes, or the TUI quits) and no bpftrace process group remains.
 .SH LIMITATIONS
 The helper is Linux/Debian 13-specific (Linux 6.12, cgroup v2) and serves one
-local host only. It does not provide signals, process writes, ptrace, Docker
-mutation, arbitrary paths, shell access, or packet payload capture. Root-only
-execution means a compromised helper or its fixed capture backend is root; the
-helper minimizes attack surface but does not eliminate that risk. Capture
-requires the exact pinned bpftrace version and kernel BTF/lockdown/cgroup
-constraints, is lossy under micro-syscall bursts with drops labeled, has
-startup/teardown latency and memory cost, does not cover every zero-copy socket
-path, and live IPv6/container/standard Docker combinations remain opt-in
-release gates. Port scope is host-netns only; container scope requires a complete
-pinned container (including a readable netns inode, which standard rootful
-Docker normally denies to unprivileged users) and readable engine socket;
-rootless host-network listeners may not be visible
-from the host namespace and are labeled restricted. Procfs hidepid, Yama ptrace_scope, capabilities, LSMs,
-or sudo policy may still deny approved reads. There is no persisted history or
-audit trail inside the tool.
+local host only. Beyond the fixed one-shot action scope it provides no
+arbitrary signals, process writes, ptrace, arbitrary Docker mutation, arbitrary
+paths, shell access, or packet payload capture. Action scopes are
+helper-elevation only and one-shot (fixed TERM/HUP/INT/KILL allowlist, fixed
+RestartUnit("replace"), or fixed container restart POST
+/containers/<id>/restart?t=10); unmanaged restarts run locally without the
+helper. Root-only execution means a compromised helper or its fixed capture
+backend is root; the helper minimizes attack surface but does not eliminate
+that risk. Capture requires the exact pinned bpftrace version and kernel
+BTF/lockdown/cgroup constraints, is lossy under micro-syscall bursts with drops
+labeled, has startup/teardown latency and memory cost, does not cover every
+zero-copy socket path, and live IPv6/container/standard Docker combinations
+remain opt-in release gates. Port scope is host-netns only; container scope
+requires a complete pinned container (including a readable netns inode, which
+standard rootful Docker normally denies to unprivileged users) and readable
+engine socket; rootless host-network listeners may not be visible from the host
+namespace and are labeled restricted. Procfs hidepid, Yama ptrace_scope,
+capabilities, LSMs, or sudo policy may still deny approved reads/actions. There
+is no persisted history, action history, or audit trail inside the tool.
 .SH SEE ALSO
 .BR process-manager (1),
 .BR sudo (8),
