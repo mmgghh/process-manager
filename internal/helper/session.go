@@ -90,8 +90,10 @@ type session struct {
 	procID model.ProcessID
 	reader *procfs.Reader
 
-	actionTarget   *model.ProcessTarget
-	actionExecuted bool
+	actionTarget          *model.ProcessTarget
+	actionUnitTarget      *model.UnitTarget
+	actionContainerTarget *model.ContainerTarget
+	actionExecuted        bool
 
 	netnsFD    int
 	netnsInode uint64

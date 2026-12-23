@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,8 +13,10 @@ import (
 
 	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/capture"
+	"github.com/mmgghh/process-manager/internal/docker"
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/processctl"
+	"github.com/mmgghh/process-manager/internal/systemd"
 )
 
 func t4SignalTarget(h *harness) model.ProcessTarget {
@@ -535,4 +538,712 @@ func TestHelperSignalUsesSafeErrorMessages(t *testing.T) {
 			t.Fatalf("action result reason leaked untrusted text: %q", text)
 		}
 	}
+}
+
+type fakeUnitActionRestarter struct {
+	mu      sync.Mutex
+	calls   int
+	targets []model.UnitTarget
+	obs     systemd.RestartObservation
+	onCall  func()
+}
+
+func (f *fakeUnitActionRestarter) RestartService(ctx context.Context, target model.UnitTarget) systemd.RestartObservation {
+	f.mu.Lock()
+	f.calls++
+	f.targets = append(f.targets, target)
+	hook := f.onCall
+	obs := f.obs
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return obs
+}
+
+func (f *fakeUnitActionRestarter) snapshot() (int, []model.UnitTarget) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls, append([]model.UnitTarget(nil), f.targets...)
+}
+
+type fakeContainerActionRestarter struct {
+	mu      sync.Mutex
+	calls   int
+	targets []model.ContainerTarget
+	obs     docker.RestartObservation
+	onCall  func()
+}
+
+func (f *fakeContainerActionRestarter) RestartContainer(ctx context.Context, target model.ContainerTarget) docker.RestartObservation {
+	f.mu.Lock()
+	f.calls++
+	f.targets = append(f.targets, target)
+	hook := f.onCall
+	obs := f.obs
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return obs
+}
+
+func (f *fakeContainerActionRestarter) snapshot() (int, []model.ContainerTarget) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls, append([]model.ContainerTarget(nil), f.targets...)
+}
+
+func t7UnitTarget(h *harness, manager model.UnitManager) model.UnitTarget {
+	return model.UnitTarget{
+		Manager:     manager,
+		Unit:        "demo.service",
+		MainProcess: h.processID(100),
+	}
+}
+
+func t7UnitRequest(target model.UnitTarget, elevation model.ActionElevation) access.ScopeRequest {
+	action := model.ActionRequest{
+		Kind:      model.ActionRestartUnit,
+		Elevation: elevation,
+		Unit:      &target,
+	}
+	return access.ScopeRequest{Kind: access.ScopeAction, Action: &action}
+}
+
+func t7ContainerTarget(t *testing.T, h *harness) (model.ContainerTarget, func()) {
+	t.Helper()
+	scope, cleanup := makeContainerScope(t, h)
+	init := scope.InitProcess
+	return model.ContainerTarget{
+		EngineSocket: scope.EngineSocket,
+		ContainerID:  scope.ContainerID,
+		StartedAt:    scope.StartedAt,
+		InitProcess:  &init,
+		CgroupID:     scope.CgroupID,
+		NetNSInode:   scope.NetNSInode,
+	}, cleanup
+}
+
+func t7ContainerRequest(target model.ContainerTarget, elevation model.ActionElevation) access.ScopeRequest {
+	action := model.ActionRequest{
+		Kind:      model.ActionRestartContainer,
+		Elevation: elevation,
+		Container: &target,
+	}
+	return access.ScopeRequest{Kind: access.ScopeAction, Action: &action}
+}
+
+func t7MatchingContainer(target model.ContainerTarget) model.Container {
+	return model.Container{
+		ID:         target.ContainerID,
+		StartedAt:  target.StartedAt,
+		HostPID:    target.InitProcess.PID,
+		State:      "running",
+		CgroupID:   target.CgroupID,
+		NetNSInode: target.NetNSInode,
+		DataState:  model.Measured,
+	}
+}
+
+func t7OpenAction(t *testing.T, req access.ScopeRequest, deps Deps) Session {
+	t.Helper()
+	sess, rerr := OpenScope(context.Background(), req, deps)
+	if rerr != nil {
+		t.Fatalf("OpenScope(action): %v", rerr)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+func t7PidFDCount(h *harness) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.pidfds)
+}
+
+func TestHelperActionRejectsUserManagerUnit(t *testing.T) {
+	h := newHarness(t)
+	target := t7UnitTarget(h, model.UnitManagerUser)
+	restarter := &fakeUnitActionRestarter{
+		obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+	}
+	factoryCalls := 0
+	deps := t4ActionDeps(h)
+	deps.UnitActionRestarter = func() systemd.Restarter {
+		factoryCalls++
+		return restarter
+	}
+	_, rerr := OpenScope(context.Background(), t7UnitRequest(target, model.ActionElevationHelper), deps)
+	if rerr == nil {
+		t.Fatal("user manager unit action accepted by helper")
+	}
+	if rerr.Code != access.CodeOutOfScope && rerr.Code != access.CodeInvalidParams {
+		t.Fatalf("user manager unit action code = %q, want out_of_scope or invalid_params", rerr.Code)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("user manager unit action created restarter %d times, want 0", factoryCalls)
+	}
+	if calls, _ := restarter.snapshot(); calls != 0 {
+		t.Fatalf("user manager unit action called RestartService %d times, want 0", calls)
+	}
+	if opened := t7PidFDCount(h); opened != 0 {
+		t.Fatalf("user manager unit action pinned %d pidfds, want 0", opened)
+	}
+
+	invalid := t7UnitTarget(h, model.UnitManagerSystem)
+	invalid.Unit = "bad\n.service"
+	deps = t4ActionDeps(h)
+	deps.UnitActionRestarter = func() systemd.Restarter {
+		factoryCalls++
+		return restarter
+	}
+	_, rerr = OpenScope(context.Background(), t7UnitRequest(invalid, model.ActionElevationHelper), deps)
+	if rerr == nil || rerr.Code != access.CodeInvalidParams {
+		t.Fatalf("invalid unit name code = %v, want invalid_params", rerr)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("invalid unit name created restarter %d times, want 0", factoryCalls)
+	}
+}
+
+func TestHelperUnitActionPinsMainProcessAndRevalidates(t *testing.T) {
+	ctx := context.Background()
+	t.Run("pins and passes validated target", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		if pidfd == nil {
+			t.Fatal("unit action open did not pin MainProcess pidfd")
+		}
+		if pidfd.isClosed() {
+			t.Fatal("unit action open closed pinned pidfd before execute")
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartService called %d times before action.execute, want 0", calls)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.Kind != model.ActionRestartUnit || result.State != model.Measured || !result.Accepted {
+			t.Fatalf("result = %+v, want accepted measured restart_unit", result)
+		}
+		calls, targets := restarter.snapshot()
+		if calls != 1 || len(targets) != 1 || targets[0] != target {
+			t.Fatalf("RestartService calls/targets = %d %+v, want 1 %+v", calls, targets, target)
+		}
+		if !pidfd.isClosed() {
+			t.Fatal("unit action execute did not release pidfd")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+			t.Fatalf("second action.execute error = %v, want session_closed", rerr)
+		}
+	})
+
+	t.Run("recycled main pid rejected", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		h.writeStartTicks(100, 6000)
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute after pid recycle error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State != model.Exited || result.Accepted {
+			t.Fatalf("recycled main pid result = %+v, want rejected Exited", result)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartService called %d times for recycled main pid, want 0", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("recycled main pid did not release pidfd")
+		}
+	})
+
+	t.Run("changed boot rejected", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		h.writeFile("sys/kernel/random/boot_id", []byte("boot-fixture-2"))
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute after boot change error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State != model.Exited || result.Accepted {
+			t.Fatalf("changed boot result = %+v, want rejected Exited", result)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartService called %d times after boot change, want 0", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("changed boot did not release pidfd")
+		}
+	})
+}
+
+func TestHelperUnitActionReportsReplacement(t *testing.T) {
+	const (
+		replacementPID   = 5151
+		replacementStart = uint64(12000)
+	)
+	h := newHarness(t)
+	target := t7UnitTarget(h, model.UnitManagerSystem)
+	h.writeFile("5151/stat", procStatLine(replacementPID, replacementStart))
+	wantReplacement := h.processID(replacementPID)
+	restarter := &fakeUnitActionRestarter{
+		obs: systemd.RestartObservation{
+			State:      model.Measured,
+			Accepted:   true,
+			ObservedAt: h.clock.Now(),
+			MainPID:    replacementPID,
+		},
+		onCall: func() {
+			_ = os.Remove(filepath.Join(h.root, "100", "stat"))
+		},
+	}
+	deps := t4ActionDeps(h)
+	deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+	sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+	res, rerr := sess.Handle(context.Background(), access.MethodActionExecute, nil)
+	if rerr != nil {
+		t.Fatalf("action.execute: %v", rerr)
+	}
+	result, ok := res.(model.ActionResult)
+	if !ok {
+		t.Fatalf("result type = %T, want model.ActionResult", res)
+	}
+	if err := result.Validate(); err != nil {
+		t.Fatalf("result invalid: %v", err)
+	}
+	if result.Kind != model.ActionRestartUnit || result.State != model.Measured || !result.Accepted {
+		t.Fatalf("result = %+v, want accepted measured restart_unit", result)
+	}
+	if result.Replacement == nil || !result.Replacement.Equal(wantReplacement) {
+		t.Fatalf("Replacement = %v, want %+v", result.Replacement, wantReplacement)
+	}
+	if result.Presence.State != model.Measured || result.Presence.Present != nil {
+		t.Fatalf("Presence = %+v, want measured absent original", result.Presence)
+	}
+
+	t.Run("missing replacement identity downgrades", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{
+				State:      model.Measured,
+				Accepted:   true,
+				ObservedAt: h.clock.Now(),
+				MainPID:    replacementPID,
+			},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		res, rerr := sess.Handle(context.Background(), access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result := res.(model.ActionResult)
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State != model.Incomplete || !result.Accepted || result.Reason != "replacement identity unavailable" {
+			t.Fatalf("result = %+v, want accepted incomplete replacement identity unavailable", result)
+		}
+		if result.Replacement != nil {
+			t.Fatalf("Replacement = %v, want nil", result.Replacement)
+		}
+	})
+
+	t.Run("observer timeout preserved", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{
+				State:      model.Incomplete,
+				Reason:     "replacement not yet observed",
+				Accepted:   true,
+				ObservedAt: h.clock.Now(),
+			},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		res, rerr := sess.Handle(context.Background(), access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result := res.(model.ActionResult)
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State != model.Incomplete || !result.Accepted || result.Reason != "replacement not yet observed" {
+			t.Fatalf("result = %+v, want accepted incomplete replacement not yet observed", result)
+		}
+		if result.Presence.State != model.Measured || result.Presence.Present == nil {
+			t.Fatalf("Presence = %+v, want measured present original", result.Presence)
+		}
+	})
+}
+
+func TestHelperContainerActionRequiresExactSocketAndFullID(t *testing.T) {
+	ctx := context.Background()
+	t.Run("invalid params", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*model.ContainerTarget)
+		}{
+			{"short id", func(target *model.ContainerTarget) { target.ContainerID = "0123abcd" }},
+			{"non-hex id", func(target *model.ContainerTarget) { target.ContainerID = strings.Repeat("z", 64) }},
+			{"path traversal dotdot", func(target *model.ContainerTarget) {
+				target.EngineSocket = "/tmp/../" + strings.TrimPrefix(target.EngineSocket, "/")
+			}},
+			{"path traversal embedded", func(target *model.ContainerTarget) {
+				target.EngineSocket = filepath.Dir(target.EngineSocket) + "/sub/../" + filepath.Base(target.EngineSocket)
+			}},
+			{"relative socket", func(target *model.ContainerTarget) { target.EngineSocket = "run/docker.sock" }},
+			{"nil init process", func(target *model.ContainerTarget) { target.InitProcess = nil }},
+			{"zero cgroup", func(target *model.ContainerTarget) { target.CgroupID = 0 }},
+			{"zero netns", func(target *model.ContainerTarget) { target.NetNSInode = 0 }},
+			{"missing start time", func(target *model.ContainerTarget) { target.StartedAt = time.Time{} }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				target, cleanup := t7ContainerTarget(t, h)
+				defer cleanup()
+				tc.mutate(&target)
+				dockerCalls := 0
+				h.dockerFactory = func(model.DockerEngine) DockerClient {
+					dockerCalls++
+					return &fakeDockerClient{container: t7MatchingContainer(target)}
+				}
+				restarterFactoryCalls := 0
+				deps := t4ActionDeps(h)
+				deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+					restarterFactoryCalls++
+					return &fakeContainerActionRestarter{}
+				}
+				_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+				if rerr == nil || rerr.Code != access.CodeInvalidParams {
+					t.Fatalf("OpenScope error = %v, want invalid_params", rerr)
+				}
+				if dockerCalls != 0 {
+					t.Fatalf("invalid container target reached DockerFactory %d times, want 0", dockerCalls)
+				}
+				if restarterFactoryCalls != 0 {
+					t.Fatalf("invalid container target created restarter %d times, want 0", restarterFactoryCalls)
+				}
+				if opened := t7PidFDCount(h); opened != 0 {
+					t.Fatalf("invalid container target pinned %d pidfds, want 0", opened)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects symlink and non-socket", func(t *testing.T) {
+		for _, kind := range []string{"symlink", "regular"} {
+			t.Run(kind, func(t *testing.T) {
+				h := newHarness(t)
+				target, cleanup := t7ContainerTarget(t, h)
+				defer cleanup()
+				dir := t.TempDir()
+				path := filepath.Join(dir, "docker.sock")
+				if kind == "symlink" {
+					if err := os.Symlink(target.EngineSocket, path); err != nil {
+						t.Fatalf("symlink: %v", err)
+					}
+				} else {
+					if err := os.WriteFile(path, []byte("not a socket"), 0o600); err != nil {
+						t.Fatalf("write regular file: %v", err)
+					}
+				}
+				target.EngineSocket = path
+				dockerCalls := 0
+				h.dockerFactory = func(model.DockerEngine) DockerClient {
+					dockerCalls++
+					return &fakeDockerClient{container: t7MatchingContainer(target)}
+				}
+				restarterFactoryCalls := 0
+				deps := t4ActionDeps(h)
+				deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+					restarterFactoryCalls++
+					return &fakeContainerActionRestarter{}
+				}
+				_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+				if rerr == nil || rerr.Code != access.CodeOutOfScope {
+					t.Fatalf("OpenScope(%s) error = %v, want out_of_scope", kind, rerr)
+				}
+				if dockerCalls != 0 {
+					t.Fatalf("%s socket reached DockerFactory %d times, want 0", kind, dockerCalls)
+				}
+				if restarterFactoryCalls != 0 {
+					t.Fatalf("%s socket created restarter %d times, want 0", kind, restarterFactoryCalls)
+				}
+				if opened := t7PidFDCount(h); opened != 0 {
+					t.Fatalf("%s socket pinned %d pidfds, want 0", kind, opened)
+				}
+			})
+		}
+	})
+
+	t.Run("mismatched inspect identity", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(*model.Container)
+		}{
+			{"id", func(c *model.Container) { c.ID = strings.Repeat("f", 64) }},
+			{"started at", func(c *model.Container) { c.StartedAt = c.StartedAt.Add(time.Second) }},
+			{"not running", func(c *model.Container) { c.State = "exited" }},
+			{"init process", func(c *model.Container) { c.HostPID = 999 }},
+			{"cgroup", func(c *model.Container) { c.CgroupID++ }},
+			{"netns", func(c *model.Container) { c.NetNSInode++ }},
+			{"inspect incomplete", func(c *model.Container) { c.DataState = model.Incomplete }},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				target, cleanup := t7ContainerTarget(t, h)
+				defer cleanup()
+				container := t7MatchingContainer(target)
+				tc.mutate(&container)
+				client := &fakeDockerClient{container: container}
+				h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+				restarterFactoryCalls := 0
+				deps := t4ActionDeps(h)
+				deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+					restarterFactoryCalls++
+					return &fakeContainerActionRestarter{}
+				}
+				_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+				if rerr == nil || rerr.Code != access.CodeOutOfScope {
+					t.Fatalf("OpenScope(%s mismatch) error = %v, want out_of_scope", tc.name, rerr)
+				}
+				if restarterFactoryCalls != 0 {
+					t.Fatalf("%s mismatch created restarter %d times, want 0", tc.name, restarterFactoryCalls)
+				}
+				if opened := t7PidFDCount(h); opened != 0 {
+					t.Fatalf("%s mismatch pinned %d pidfds, want 0", tc.name, opened)
+				}
+				if !client.isClosed() {
+					t.Fatalf("%s mismatch did not close Docker client", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestHelperContainerActionCallsOnlyRestartClientOnce(t *testing.T) {
+	const (
+		replacementPID   = 5152
+		replacementStart = uint64(13000)
+	)
+	h := newHarness(t)
+	target, cleanup := t7ContainerTarget(t, h)
+	defer cleanup()
+	h.writeFile("5152/stat", procStatLine(replacementPID, replacementStart))
+	wantReplacement := h.processID(replacementPID)
+	client := &fakeDockerClient{container: t7MatchingContainer(target)}
+	h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+	startedAt := target.StartedAt.Add(time.Minute)
+	restarter := &fakeContainerActionRestarter{
+		obs: docker.RestartObservation{
+			State:      model.Measured,
+			Accepted:   true,
+			ObservedAt: h.clock.Now(),
+			HostPID:    replacementPID,
+			StartedAt:  startedAt,
+		},
+		onCall: func() {
+			_ = os.Remove(filepath.Join(h.root, "100", "stat"))
+		},
+	}
+	factoryCalls := 0
+	var gotEngine model.DockerEngine
+	deps := t4ActionDeps(h)
+	deps.DockerActionRestarter = func(engine model.DockerEngine) docker.ActionRestarter {
+		factoryCalls++
+		gotEngine = engine
+		return restarter
+	}
+	sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+	pidfd := h.lastPidFD(100)
+	if pidfd == nil || pidfd.isClosed() {
+		t.Fatal("container action open did not keep init pidfd pinned")
+	}
+	res, rerr := sess.Handle(context.Background(), access.MethodActionExecute, nil)
+	if rerr != nil {
+		t.Fatalf("action.execute: %v", rerr)
+	}
+	result, ok := res.(model.ActionResult)
+	if !ok {
+		t.Fatalf("result type = %T, want model.ActionResult", res)
+	}
+	if err := result.Validate(); err != nil {
+		t.Fatalf("result invalid: %v", err)
+	}
+	if result.Kind != model.ActionRestartContainer || result.State != model.Measured || !result.Accepted || !result.Started {
+		t.Fatalf("result = %+v, want accepted measured started restart_container", result)
+	}
+	if result.Reason != "" {
+		t.Fatalf("Reason = %q, want empty", result.Reason)
+	}
+	if !result.ReplacementStartedAt.Equal(startedAt) {
+		t.Fatalf("ReplacementStartedAt = %v, want %v", result.ReplacementStartedAt, startedAt)
+	}
+	if result.Replacement == nil || !result.Replacement.Equal(wantReplacement) {
+		t.Fatalf("Replacement = %v, want %+v", result.Replacement, wantReplacement)
+	}
+	if result.Presence.State != model.Measured || result.Presence.Present != nil {
+		t.Fatalf("Presence = %+v, want measured absent original init", result.Presence)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("DockerActionRestarter factory calls = %d, want 1", factoryCalls)
+	}
+	if gotEngine.SocketPath != target.EngineSocket {
+		t.Fatalf("restarter engine = %+v, want socket %q", gotEngine, target.EngineSocket)
+	}
+	calls, targets := restarter.snapshot()
+	if calls != 1 || len(targets) != 1 || targets[0] != target {
+		t.Fatalf("RestartContainer calls/targets = %d %+v, want 1 %+v", calls, targets, target)
+	}
+	if !pidfd.isClosed() {
+		t.Fatal("container action execute did not release pidfd")
+	}
+	if !client.isClosed() {
+		t.Fatal("container action execute did not close Docker client")
+	}
+	if _, rerr := sess.Handle(context.Background(), access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+		t.Fatalf("second action.execute error = %v, want session_closed", rerr)
+	}
+	if calls, _ := restarter.snapshot(); calls != 1 {
+		t.Fatalf("second action.execute called restarter; calls = %d, want 1", calls)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("second action.execute recreated restarter; factory calls = %d, want 1", factoryCalls)
+	}
+}
+
+func TestHelperActionSessionCanPingCloseAndThenCannotExecute(t *testing.T) {
+	ctx := context.Background()
+	wantOps := []access.Operation{access.OperationActionExecute, access.OperationPing, access.OperationClose}
+
+	t.Run("close releases resources", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		client := &fakeDockerClient{container: t7MatchingContainer(target)}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		grant := sess.Grant()
+		if grant.Kind != access.ScopeAction {
+			t.Fatalf("grant kind = %q, want action", grant.Kind)
+		}
+		if len(grant.Operations) != len(wantOps) {
+			t.Fatalf("grant operations = %v, want %v", grant.Operations, wantOps)
+		}
+		for i, op := range wantOps {
+			if grant.Operations[i] != op {
+				t.Fatalf("grant operations = %v, want %v", grant.Operations, wantOps)
+			}
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodPing, nil); rerr != nil {
+			t.Fatalf("ping before close: %v", rerr)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodClose, nil)
+		if rerr != nil {
+			t.Fatalf("close: %v", rerr)
+		}
+		if closeResult, ok := res.(access.CloseResult); !ok || !closeResult.Closed {
+			t.Fatalf("close result = %#v, want Closed true", res)
+		}
+		if pidfd := h.lastPidFD(100); pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("action close did not release pinned pidfd")
+		}
+		if !client.isClosed() {
+			t.Fatal("action close did not close Docker client")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+			t.Fatalf("action.execute after close error = %v, want session_closed", rerr)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartContainer called %d times after close, want 0", calls)
+		}
+	})
+
+	t.Run("expiry releases container resources", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		client := &fakeDockerClient{container: t7MatchingContainer(target)}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		h.clock.advance(2*time.Minute + time.Second)
+		if _, rerr := sess.Handle(ctx, access.MethodPing, nil); rerr == nil || rerr.Code != access.CodeSessionExpired {
+			t.Fatalf("ping after action ttl error = %v, want session_expired", rerr)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("container action ttl expiry did not release pidfd")
+		}
+		if !client.isClosed() {
+			t.Fatal("container action ttl expiry did not close Docker client")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+			t.Fatalf("action.execute after expiry error = %v, want session_closed", rerr)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartContainer called %d times after expiry, want 0", calls)
+		}
+	})
 }

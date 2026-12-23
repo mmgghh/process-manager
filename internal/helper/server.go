@@ -16,9 +16,11 @@ import (
 	"github.com/mmgghh/process-manager/internal/action"
 	"github.com/mmgghh/process-manager/internal/buildinfo"
 	"github.com/mmgghh/process-manager/internal/capture"
+	"github.com/mmgghh/process-manager/internal/docker"
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/procfs"
 	"github.com/mmgghh/process-manager/internal/sockets"
+	"github.com/mmgghh/process-manager/internal/systemd"
 	"golang.org/x/sys/unix"
 )
 
@@ -54,13 +56,15 @@ type Deps struct {
 	RequestsPerSecond  float64
 	SessionCheckPeriod time.Duration
 
-	OpenPidFD     func(int) (PidFD, error)
-	OpenHostNetNS func() (int, uint64, error)
-	OpenNetNS     func(int) (int, uint64, error)
-	CloseFD       func(int) error
-	WithNetNS     func(int, func() error) error
-	DumpSockets   func(context.Context) (model.SocketSnapshot, error)
-	Owners        func(procfs.Root, model.SocketSnapshot, sockets.OwnerFilter) model.OwnerMap
+	OpenPidFD             func(int) (PidFD, error)
+	UnitActionRestarter   func() systemd.Restarter
+	DockerActionRestarter func(model.DockerEngine) docker.ActionRestarter
+	OpenHostNetNS         func() (int, uint64, error)
+	OpenNetNS             func(int) (int, uint64, error)
+	CloseFD               func(int) error
+	WithNetNS             func(int, func() error) error
+	DumpSockets           func(context.Context) (model.SocketSnapshot, error)
+	Owners                func(procfs.Root, model.SocketSnapshot, sockets.OwnerFilter) model.OwnerMap
 
 	DockerFactory   func(model.DockerEngine) DockerClient
 	Lstat           func(string) (os.FileInfo, error)
@@ -111,6 +115,12 @@ func (d Deps) resolved() Deps {
 	}
 	if d.OpenPidFD == nil {
 		d.OpenPidFD = openPidFD
+	}
+	if d.UnitActionRestarter == nil {
+		d.UnitActionRestarter = systemd.NewSystemRestarter
+	}
+	if d.DockerActionRestarter == nil {
+		d.DockerActionRestarter = docker.NewActionRestarter
 	}
 	if d.OpenHostNetNS == nil {
 		d.OpenHostNetNS = openHostNetNS

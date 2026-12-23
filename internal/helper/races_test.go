@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/mmgghh/process-manager/internal/access"
+	"github.com/mmgghh/process-manager/internal/docker"
 	"github.com/mmgghh/process-manager/internal/model"
+	"github.com/mmgghh/process-manager/internal/systemd"
 )
 
 func TestSymlinkEngineSocketRejected(t *testing.T) {
@@ -153,4 +155,256 @@ func TestConcurrentServerRequestsAndEOFSafe(t *testing.T) {
 	if err := inst.wait(t, 2*time.Second); err != nil && !strings.Contains(err.Error(), "closed") {
 		t.Logf("Serve ended with: %v", err)
 	}
+}
+
+func TestConcurrentManagedActionExecuteIsOneShot(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unit", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+
+		var wg sync.WaitGroup
+		results := make(chan model.ActionResult, 8)
+		errs := make(chan *access.RemoteError, 8)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+				if rerr != nil {
+					errs <- rerr
+					return
+				}
+				result, ok := res.(model.ActionResult)
+				if !ok {
+					t.Errorf("result type = %T, want model.ActionResult", res)
+					return
+				}
+				results <- result
+			}()
+		}
+		wg.Wait()
+		close(results)
+		close(errs)
+
+		if calls, _ := restarter.snapshot(); calls != 1 {
+			t.Fatalf("concurrent execute called RestartService %d times, want 1", calls)
+		}
+		successes := 0
+		for result := range results {
+			if err := result.Validate(); err != nil {
+				t.Fatalf("result invalid: %v", err)
+			}
+			if result.Kind != model.ActionRestartUnit || result.State != model.Measured || !result.Accepted {
+				t.Fatalf("result = %+v, want accepted measured restart_unit", result)
+			}
+			successes++
+		}
+		if successes != 1 {
+			t.Fatalf("successful executes = %d, want 1", successes)
+		}
+		for rerr := range errs {
+			if rerr.Code != access.CodeSessionClosed {
+				t.Fatalf("concurrent execute rejection = %v, want session_closed", rerr)
+			}
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("concurrent unit execute did not release pidfd")
+		}
+	})
+
+	t.Run("container", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		client := &fakeDockerClient{container: t7MatchingContainer(target)}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+
+		var wg sync.WaitGroup
+		results := make(chan model.ActionResult, 8)
+		errs := make(chan *access.RemoteError, 8)
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+				if rerr != nil {
+					errs <- rerr
+					return
+				}
+				result, ok := res.(model.ActionResult)
+				if !ok {
+					t.Errorf("result type = %T, want model.ActionResult", res)
+					return
+				}
+				results <- result
+			}()
+		}
+		wg.Wait()
+		close(results)
+		close(errs)
+
+		if calls, _ := restarter.snapshot(); calls != 1 {
+			t.Fatalf("concurrent execute called RestartContainer %d times, want 1", calls)
+		}
+		successes := 0
+		for result := range results {
+			if err := result.Validate(); err != nil {
+				t.Fatalf("result invalid: %v", err)
+			}
+			if result.Kind != model.ActionRestartContainer || result.State != model.Incomplete || !result.Accepted {
+				t.Fatalf("result = %+v, want accepted incomplete because replacement PID absent", result)
+			}
+			successes++
+		}
+		if successes != 1 {
+			t.Fatalf("successful executes = %d, want 1", successes)
+		}
+		for rerr := range errs {
+			if rerr.Code != access.CodeSessionClosed {
+				t.Fatalf("concurrent execute rejection = %v, want session_closed", rerr)
+			}
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("concurrent container execute did not release pidfd")
+		}
+		if !client.isClosed() {
+			t.Fatal("concurrent container execute did not close Docker client")
+		}
+	})
+}
+
+func TestConcurrentManagedActionExecuteCloseAndExpiryAreSafe(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("execute races close", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+
+		var wg sync.WaitGroup
+		errs := make(chan *access.RemoteError, 8)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+				if rerr != nil {
+					errs <- rerr
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = sess.Close()
+		}()
+		wg.Wait()
+		close(errs)
+
+		calls, _ := restarter.snapshot()
+		if calls > 1 {
+			t.Fatalf("execute/close race called RestartService %d times, want at most 1", calls)
+		}
+		for rerr := range errs {
+			switch rerr.Code {
+			case access.CodeSessionClosed, access.CodeOutOfScope, access.CodeCanceled:
+			default:
+				t.Fatalf("execute/close race rejection = %v, want clean typed rejection", rerr)
+			}
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("execute/close race did not release pidfd")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+			t.Fatalf("execute after close race error = %v, want session_closed", rerr)
+		}
+		if callsAfter, _ := restarter.snapshot(); callsAfter != calls {
+			t.Fatalf("later execute changed RestartService calls from %d to %d", calls, callsAfter)
+		}
+	})
+
+	t.Run("execute races expiry", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		client := &fakeDockerClient{container: t7MatchingContainer(target)}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+
+		var wg sync.WaitGroup
+		errs := make(chan *access.RemoteError, 8)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+				if rerr != nil {
+					errs <- rerr
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.clock.advance(2*time.Minute + time.Second)
+			if checker, ok := sess.(interface{ expiredNow() bool }); ok {
+				_ = checker.expiredNow()
+			}
+		}()
+		wg.Wait()
+		close(errs)
+
+		calls, _ := restarter.snapshot()
+		if calls > 1 {
+			t.Fatalf("execute/expiry race called RestartContainer %d times, want at most 1", calls)
+		}
+		for rerr := range errs {
+			switch rerr.Code {
+			case access.CodeSessionClosed, access.CodeSessionExpired, access.CodeOutOfScope, access.CodeCanceled:
+			default:
+				t.Fatalf("execute/expiry race rejection = %v, want clean typed rejection", rerr)
+			}
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("execute/expiry race did not release pidfd")
+		}
+		if !client.isClosed() {
+			t.Fatal("execute/expiry race did not close Docker client")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil ||
+			(rerr.Code != access.CodeSessionClosed && rerr.Code != access.CodeSessionExpired) {
+			t.Fatalf("execute after expiry race error = %v, want session_closed/session_expired", rerr)
+		}
+		if callsAfter, _ := restarter.snapshot(); callsAfter != calls {
+			t.Fatalf("later execute changed RestartContainer calls from %d to %d", calls, callsAfter)
+		}
+	})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/model"
+	"github.com/mmgghh/process-manager/internal/systemd"
 )
 
 type recordingConn struct {
@@ -241,4 +242,128 @@ func TestCaptureBackendStderrAndMalformedOutputNeverLeakSentinel(t *testing.T) {
 	if strings.Contains(string(encoded), sentinel) {
 		t.Fatalf("capture events/summary leaked backend stderr sentinel: %s", encoded)
 	}
+}
+
+func TestHelperActionFailuresContainNoUntrustedText(t *testing.T) {
+	const sentinel = "ACTION_TARGET_SECRET_SENTINEL_9a7c"
+	ctx := context.Background()
+	unsafe := func(text string) bool {
+		return strings.Contains(text, sentinel) || strings.Contains(text, "/") || strings.Contains(text, "\n") || strings.Contains(text, "\x1b")
+	}
+
+	t.Run("unit identity mismatch", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		target.MainProcess.BootID = sentinel
+		_, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), t4ActionDeps(h))
+		if rerr == nil || rerr.Code != access.CodeOutOfScope {
+			t.Fatalf("mismatched boot id error = %v, want out_of_scope", rerr)
+		}
+		if unsafe(rerr.Message) {
+			t.Fatalf("unit mismatch message leaked untrusted text: %q", rerr.Message)
+		}
+	})
+
+	t.Run("unit invalid name", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		target.Unit = sentinel + "\n.service"
+		_, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), t4ActionDeps(h))
+		if rerr == nil || rerr.Code != access.CodeInvalidParams {
+			t.Fatalf("invalid unit name error = %v, want invalid_params", rerr)
+		}
+		if strings.Contains(rerr.Message, sentinel) || strings.Contains(rerr.Message, "\n") {
+			t.Fatalf("invalid unit name message leaked untrusted text: %q", rerr.Message)
+		}
+	})
+
+	t.Run("container socket path", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		target.EngineSocket = "/tmp/" + sentinel + "/docker.sock"
+		_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), t4ActionDeps(h))
+		if rerr == nil || rerr.Code != access.CodeOutOfScope {
+			t.Fatalf("missing socket error = %v, want out_of_scope", rerr)
+		}
+		if unsafe(rerr.Message) {
+			t.Fatalf("missing socket message leaked untrusted path: %q", rerr.Message)
+		}
+	})
+
+	t.Run("container inspect labels and names", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		container := t7MatchingContainer(target)
+		container.Name = sentinel
+		container.Image = sentinel
+		container.Labels = map[string]string{"secret": sentinel}
+		container.NetNSInode++
+		client := &fakeDockerClient{container: container}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), t4ActionDeps(h))
+		if rerr == nil || rerr.Code != access.CodeOutOfScope {
+			t.Fatalf("container mismatch error = %v, want out_of_scope", rerr)
+		}
+		if unsafe(rerr.Message) {
+			t.Fatalf("container mismatch message leaked labels/names: %q", rerr.Message)
+		}
+	})
+
+	t.Run("forged execute params", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		_, rerr := sess.Handle(ctx, access.MethodActionExecute, []byte(`{"unit":"`+sentinel+`","path":"/secret/`+sentinel+`"}`))
+		if rerr == nil || rerr.Code != access.CodeInvalidParams {
+			t.Fatalf("forged params error = %v, want invalid_params", rerr)
+		}
+		if unsafe(rerr.Message) {
+			t.Fatalf("forged params message leaked untrusted text: %q", rerr.Message)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("forged params called restarter %d times, want 0", calls)
+		}
+	})
+
+	t.Run("observed failure reasons stay fixed", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		target.Unit = sentinel + ".service"
+		if err := target.Validate(); err != nil {
+			t.Fatalf("sentinel unit name unexpectedly invalid: %v", err)
+		}
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{
+				State:      model.Denied,
+				Reason:     "permission denied",
+				ObservedAt: h.clock.Now(),
+			},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		for _, text := range []string{result.Reason, result.Presence.Reason} {
+			if strings.Contains(text, sentinel) || strings.Contains(text, "\n") || strings.Contains(text, "\x1b") {
+				t.Fatalf("result reason leaked untrusted text: %q", text)
+			}
+		}
+	})
 }
