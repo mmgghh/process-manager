@@ -1,0 +1,101 @@
+SIZE 160x50
+ROW 0 TEXT " Process Inspector · debian13 · watch 1s · data 0.3s old · sort cpu% desc                                                                                    3/3"
+ROW 0 STYLES 0:18=fg=cyan bg=default bold 18:11=fg=cyan bg=default 29:11=fg=bright-black bg=default dim 40:16=fg=default bg=default 56:17=fg=bright-black bg=default dim 73:84=fg=default bg=default 157:3=fg=cyan bg=default
+ROW 1 TEXT "[1 Processes] [2 Ports]                                                                                                                                         "
+ROW 1 STYLES 0:13=fg=cyan bg=default bold 13:1=fg=default bg=default 14:9=fg=bright-black bg=default dim 23:137=fg=default bg=default
+ROW 2 TEXT " Target: container web (555555555555)  ·  Path: process 101 nginx > container web (555555555555) (Esc back)                                                     "
+ROW 2 STYLES 0:160=fg=cyan bg=default
+ROW 3 TEXT "----------------------------------------------------------------------------------------------------------------------------------------------------------------"
+ROW 3 STYLES 0:160=fg=bright-black bg=default
+ROW 4 TEXT "Container web · 555555555555 · running                                                                                                                          "
+ROW 4 STYLES 0:38=fg=cyan bg=default bold 38:122=fg=default bg=default
+ROW 5 TEXT "Engine /run/user/1000/docker.sock · mode rootless · image nginx:latest                                                                                          "
+ROW 5 STYLES 0:160=fg=default bg=default
+ROW 6 TEXT "Host PID 101 (Docker inspect)                                                                                                                                   "
+ROW 6 STYLES 0:160=fg=default bg=default
+ROW 7 TEXT "Container PID 1 (NSpid/namespace reconciliation)                                                                                                                "
+ROW 7 STYLES 0:160=fg=default bg=default
+ROW 8 TEXT "Network mode bridge · started 2026-12-23 01:02 · restarts 0                                                                                                     "
+ROW 8 STYLES 0:160=fg=default bg=default
+ROW 9 TEXT "Sandbox /var/run/docker/netns/web                                                                                                                               "
+ROW 9 STYLES 0:33=fg=bright-black bg=default dim 33:127=fg=default bg=default
+ROW 10 TEXT "Labels:                                                                                                                                                         "
+ROW 10 STYLES 0:7=fg=cyan bg=default 7:153=fg=default bg=default
+ROW 11 TEXT "com.example.app=web                                                                                                                                             "
+ROW 11 STYLES 0:160=fg=default bg=default
+ROW 12 TEXT "Port mappings:                                                                                                                                                  "
+ROW 12 STYLES 0:14=fg=cyan bg=default 14:146=fg=default bg=default
+ROW 13 TEXT "127.0.0.1:8080 -> 80/tcp · rootless forwarder — Restricted: backend process restricted; helper not installed                                                    "
+ROW 13 STYLES 0:160=fg=default bg=default
+ROW 14 TEXT "127.0.0.1:5353 -> 53/udp · rootless forwarder — Restricted: backend process restricted; helper not installed                                                    "
+ROW 14 STYLES 0:160=fg=default bg=default
+ROW 15 TEXT "                                                                                                                                                                "
+ROW 15 STYLES 0:160=fg=default bg=default
+ROW 16 TEXT "                                                                                                                                                                "
+ROW 16 STYLES 0:160=fg=default bg=default
+ROW 17 TEXT "                                                                                                                                                                "
+ROW 17 STYLES 0:160=fg=default bg=default
+ROW 18 TEXT "                                                                                                                                                                "
+ROW 18 STYLES 0:160=fg=default bg=default
+ROW 19 TEXT "                                                                                                                                                                "
+ROW 19 STYLES 0:160=fg=default bg=default
+ROW 20 TEXT "                                                                                                                                                                "
+ROW 20 STYLES 0:160=fg=default bg=default
+ROW 21 TEXT "                                                                                                                                                                "
+ROW 21 STYLES 0:160=fg=default bg=default
+ROW 22 TEXT "                                                                                                                                                                "
+ROW 22 STYLES 0:160=fg=default bg=default
+ROW 23 TEXT "                                                                                                                                                                "
+ROW 23 STYLES 0:160=fg=default bg=default
+ROW 24 TEXT "                                                                                                                                                                "
+ROW 24 STYLES 0:160=fg=default bg=default
+ROW 25 TEXT "                                                                                                                                                                "
+ROW 25 STYLES 0:160=fg=default bg=default
+ROW 26 TEXT "                                                                                                                                                                "
+ROW 26 STYLES 0:160=fg=default bg=default
+ROW 27 TEXT "                                                                                                                                                                "
+ROW 27 STYLES 0:160=fg=default bg=default
+ROW 28 TEXT "                                                                                                                                                                "
+ROW 28 STYLES 0:160=fg=default bg=default
+ROW 29 TEXT "                                                                                                                                                                "
+ROW 29 STYLES 0:160=fg=default bg=default
+ROW 30 TEXT "                                                                                                                                                                "
+ROW 30 STYLES 0:160=fg=default bg=default
+ROW 31 TEXT "                                                                                                                                                                "
+ROW 31 STYLES 0:160=fg=default bg=default
+ROW 32 TEXT "                                                                                                                                                                "
+ROW 32 STYLES 0:160=fg=default bg=default
+ROW 33 TEXT "                                                                                                                                                                "
+ROW 33 STYLES 0:160=fg=default bg=default
+ROW 34 TEXT "                                                                                                                                                                "
+ROW 34 STYLES 0:160=fg=default bg=default
+ROW 35 TEXT "                                                                                                                                                                "
+ROW 35 STYLES 0:160=fg=default bg=default
+ROW 36 TEXT "                                                                                                                                                                "
+ROW 36 STYLES 0:160=fg=default bg=default
+ROW 37 TEXT "                                                                                                                                                                "
+ROW 37 STYLES 0:160=fg=default bg=default
+ROW 38 TEXT "                                                                                                                                                                "
+ROW 38 STYLES 0:160=fg=default bg=default
+ROW 39 TEXT "                                                                                                                                                                "
+ROW 39 STYLES 0:160=fg=default bg=default
+ROW 40 TEXT "                                                                                                                                                                "
+ROW 40 STYLES 0:160=fg=default bg=default
+ROW 41 TEXT "                                                                                                                                                                "
+ROW 41 STYLES 0:160=fg=default bg=default
+ROW 42 TEXT "                                                                                                                                                                "
+ROW 42 STYLES 0:160=fg=default bg=default
+ROW 43 TEXT "                                                                                                                                                                "
+ROW 43 STYLES 0:160=fg=default bg=default
+ROW 44 TEXT "                                                                                                                                                                "
+ROW 44 STYLES 0:160=fg=default bg=default
+ROW 45 TEXT "                                                                                                                                                                "
+ROW 45 STYLES 0:160=fg=default bg=default
+ROW 46 TEXT "                                                                                                                                                                "
+ROW 46 STYLES 0:160=fg=default bg=default
+ROW 47 TEXT "                                                                                                                                                                "
+ROW 47 STYLES 0:160=fg=default bg=default
+ROW 48 TEXT " Esc back                                                                                                                                                       "
+ROW 48 STYLES 0:9=fg=bright-black bg=default dim 9:151=fg=default bg=default
+ROW 49 TEXT " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit                                                             "
+ROW 49 STYLES 0:99=fg=bright-black bg=default dim 99:61=fg=default bg=default

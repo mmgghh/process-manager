@@ -150,3 +150,5 @@ func pressRune(app *App, r rune) []Effect {
 func visibleIDs(app *App) []model.ProcessID {
 	return app.VisibleIDs()
 }
+
+func ptrSnapshot(s model.ProcessSnapshot) *model.ProcessSnapshot { return &s }

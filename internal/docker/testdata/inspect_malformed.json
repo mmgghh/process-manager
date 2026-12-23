@@ -1,0 +1,9 @@
+{
+  "Id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "Name":"/bad",
+  "Image":"sha256:bad",
+  "State":{"Status":"running","Running":true,"Pid":6000,"StartedAt":"not-a-time"},
+  "Config":{"Image":"busybox","Labels":{}},
+  "HostConfig":{"NetworkMode":"bridge"},
+  "NetworkSettings":{"Ports":{"notaport/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],"80/sctp":[{"HostIp":"127.0.0.1","HostPort":"8082"}],"81/tcp":[{"HostIp":"999.1.1.1","HostPort":"8083"}]}}
+}

@@ -1,0 +1,6 @@
+[
+  {"Id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","Names":["/nginx-web"],"Image":"nginx:latest","State":"running","Labels":{"com.example.note":"ok"},"HostConfig":{"NetworkMode":"bridge"}},
+  {"Id":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","Names":["/web"],"Image":"nginx:latest","State":"running","Labels":{},"HostConfig":{"NetworkMode":"bridge"}},
+  {"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Names":["/hostnet"],"Image":"busybox","State":"running","Labels":{},"HostConfig":{"NetworkMode":"host"}},
+  {"Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Names":["/stopped"],"Image":"busybox","State":"exited","Labels":{},"HostConfig":{"NetworkMode":"bridge"}}
+]

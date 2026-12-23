@@ -1,0 +1,9 @@
+{
+  "Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "Name":"/hostnet",
+  "Image":"sha256:host",
+  "State":{"Status":"running","Running":true,"Pid":5000,"StartedAt":"2026-12-23T03:04:05Z"},
+  "Config":{"Image":"busybox","Labels":{}},
+  "HostConfig":{"NetworkMode":"host"},
+  "NetworkSettings":{"SandboxKey":"","Ports":{}}
+}

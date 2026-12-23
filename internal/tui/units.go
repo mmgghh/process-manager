@@ -129,3 +129,14 @@ func (s *unitSource) Detail(ctx context.Context, id model.ProcessID) model.Proce
 func (s *unitSource) Threads(ctx context.Context, id model.ProcessID) model.ThreadList {
 	return s.base.Threads(ctx, id)
 }
+
+func (s *unitSource) ProxyEnv(ctx context.Context, id model.ProcessID) model.ProxyEnvReading {
+	if src, ok := s.base.(collector.ProxyEnvSource); ok {
+		return src.ProxyEnv(ctx, id)
+	}
+	return model.ProxyEnvReading{
+		State:      model.Unavailable,
+		Reason:     "proxy environment collector unavailable",
+		ObservedAt: time.Now(),
+	}
+}

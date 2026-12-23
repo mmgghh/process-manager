@@ -3,79 +3,79 @@ ROW 0 TEXT " Process Inspector · debian13 · watch 1s · data 0.3s old · sort 
 ROW 0 STYLES 0:18=fg=cyan bg=default bold 18:11=fg=cyan bg=default 29:11=fg=bright-black bg=default dim 40:16=fg=default bg=default 56:17=fg=bright-black bg=default dim 73:44=fg=default bg=default 117:3=fg=cyan bg=default
 ROW 1 TEXT "[1 Processes] [2 Ports]                                                                                                 "
 ROW 1 STYLES 0:13=fg=cyan bg=default bold 13:1=fg=default bg=default 14:9=fg=bright-black bg=default dim 23:97=fg=default bg=default
-ROW 2 TEXT "------------------------------------------------------------------------------------------------------------------------"
-ROW 2 STYLES 0:120=fg=bright-black bg=default
-ROW 3 TEXT "     PID     CPU%     RSS USER     STATE UNIT           COMMAND            | Details · 101 nginx · nginx.service        "
-ROW 3 STYLES 0:75=fg=cyan bg=default 75:1=fg=bright-black bg=default 76:20=fg=cyan bg=default bold 96:16=fg=cyan bg=default 112:8=fg=default bg=default
-ROW 4 TEXT ">    101    12.5%    184M www      R     nginx.service  nginx              |[Overview]  [Threads]                       "
-ROW 4 STYLES 0:75=fg=bright-white bg=blue bold 75:1=fg=bright-black bg=default 76:10=fg=cyan bg=default bold 86:2=fg=default bg=default 88:9=fg=bright-black bg=default dim 97:23=fg=default bg=default
-ROW 5 TEXT "     102     3.0%     64M www      S     nginx.service  worker             |State R                                     "
-ROW 5 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 6 TEXT "     301     0.4%    8.0M root     T     user@1000.serv café               |RSS 184 MiB · PSS loading...                "
-ROW 6 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 7 TEXT "     201     0.0%     12M root     S     ssh.service    sshd               |Swap 4.0 MiB · PSSSwap loading... ·         "
-ROW 7 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 8 TEXT "                                                                           |SmapsSwap loading...                        "
-ROW 8 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 9 TEXT "                                                                           |Threads 4                                   "
-ROW 9 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 10 TEXT "                                                                           |PID 101 · PPID 0 · user www · started       "
-ROW 10 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 11 TEXT "                                                                           |2026-12-21 07:49 · uptime 2d 04:11          "
-ROW 11 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 12 TEXT "                                                                           |Executable /usr/sbin/nginx                  "
-ROW 12 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 13 TEXT "                                                                           |Arguments hidden — press v to reveal (may   "
-ROW 13 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:41=fg=bright-black bg=default dim 117:3=fg=default bg=default
-ROW 14 TEXT "                                                                           |contain secrets)                            "
-ROW 14 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:16=fg=bright-black bg=default dim 92:28=fg=default bg=default
-ROW 15 TEXT "                                                                           |Unit nginx.service (service owner)          "
-ROW 15 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 16 TEXT "                                                                           |                                            "
-ROW 16 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 17 TEXT "                                                                           |                                            "
-ROW 17 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 18 TEXT "                                                                           |                                            "
-ROW 18 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 19 TEXT "                                                                           |                                            "
-ROW 19 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 20 TEXT "                                                                           |                                            "
-ROW 20 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 21 TEXT "                                                                           |                                            "
-ROW 21 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 22 TEXT "                                                                           |                                            "
-ROW 22 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 23 TEXT "                                                                           |                                            "
-ROW 23 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 24 TEXT "                                                                           |                                            "
-ROW 24 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 25 TEXT "                                                                           |                                            "
-ROW 25 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 26 TEXT "                                                                           |                                            "
-ROW 26 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 27 TEXT "                                                                           |                                            "
-ROW 27 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 28 TEXT "                                                                           |                                            "
-ROW 28 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 29 TEXT "                                                                           |                                            "
-ROW 29 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 30 TEXT "                                                                           |                                            "
-ROW 30 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 31 TEXT "                                                                           |                                            "
-ROW 31 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 32 TEXT "                                                                           |                                            "
-ROW 32 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 33 TEXT "                                                                           |                                            "
-ROW 33 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 34 TEXT "                                                                           |                                            "
-ROW 34 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 35 TEXT "                                                                           |                                            "
-ROW 35 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 36 TEXT "                                                                           |                                            "
-ROW 36 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 37 TEXT "                                                                           |                                            "
-ROW 37 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 38 TEXT "                                                                           |                                            "
-ROW 38 STYLES 0:75=fg=default bg=default 75:1=fg=bright-black bg=default 76:44=fg=default bg=default
-ROW 39 TEXT " 1/2 lens  / search  f filter  s sort  t tree  k kernel  Space pause  r refresh  ? help  q quit                         "
-ROW 39 STYLES 0:95=fg=bright-black bg=default dim 95:25=fg=default bg=default
+ROW 2 TEXT " Target: process 101 nginx                                                                                              "
+ROW 2 STYLES 0:120=fg=cyan bg=default
+ROW 3 TEXT "------------------------------------------------------------------------------------------------------------------------"
+ROW 3 STYLES 0:120=fg=bright-black bg=default
+ROW 4 TEXT "     PID     CPU%     RSS USER     STATE UNIT / CONTAINER     COMMAND           | Details · 101 nginx · nginx.service   "
+ROW 4 STYLES 0:80=fg=cyan bg=default 80:1=fg=bright-black bg=default 81:20=fg=cyan bg=default bold 101:16=fg=cyan bg=default 117:3=fg=default bg=default
+ROW 5 TEXT ">    101    12.5%    184M www      R     nginx.service        nginx             |[Overview] Threads Sockets Docker Proxy"
+ROW 5 STYLES 0:80=fg=bright-white bg=blue bold 80:1=fg=bright-black bg=default 81:10=fg=cyan bg=default bold 91:1=fg=default bg=default 92:7=fg=bright-black bg=default dim 99:1=fg=default bg=default 100:7=fg=bright-black bg=default dim 107:1=fg=default bg=default 108:6=fg=bright-black bg=default dim 114:1=fg=default bg=default 115:5=fg=bright-black bg=default dim
+ROW 6 TEXT "     102     3.0%     64M www      S     nginx.service        worker            |State R                                "
+ROW 6 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 7 TEXT "     301     0.4%    8.0M root     T     user@1000.service    café              |RSS 184 MiB · PSS loading...           "
+ROW 7 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 8 TEXT "     201     0.0%     12M root     S     ssh.service          sshd              |Swap 4.0 MiB · PSSSwap loading... ·    "
+ROW 8 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 9 TEXT "                                                                                |SmapsSwap loading...                   "
+ROW 9 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 10 TEXT "                                                                                |Threads 4                              "
+ROW 10 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 11 TEXT "                                                                                |PID 101 · PPID 0 · user www · started  "
+ROW 11 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 12 TEXT "                                                                                |2026-12-21 07:49 · uptime 2d 04:11     "
+ROW 12 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 13 TEXT "                                                                                |Executable /usr/sbin/nginx             "
+ROW 13 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 14 TEXT "                                                                                |Arguments hidden — press v to reveal   "
+ROW 14 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:36=fg=bright-black bg=default dim 117:3=fg=default bg=default
+ROW 15 TEXT "                                                                                |(may contain secrets)                  "
+ROW 15 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:21=fg=bright-black bg=default dim 102:18=fg=default bg=default
+ROW 16 TEXT "                                                                                |Unit nginx.service (service owner)     "
+ROW 16 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 17 TEXT "                                                                                |                                       "
+ROW 17 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 18 TEXT "                                                                                |                                       "
+ROW 18 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 19 TEXT "                                                                                |                                       "
+ROW 19 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 20 TEXT "                                                                                |                                       "
+ROW 20 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 21 TEXT "                                                                                |                                       "
+ROW 21 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 22 TEXT "                                                                                |                                       "
+ROW 22 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 23 TEXT "                                                                                |                                       "
+ROW 23 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 24 TEXT "                                                                                |                                       "
+ROW 24 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 25 TEXT "                                                                                |                                       "
+ROW 25 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 26 TEXT "                                                                                |                                       "
+ROW 26 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 27 TEXT "                                                                                |                                       "
+ROW 27 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 28 TEXT "                                                                                |                                       "
+ROW 28 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 29 TEXT "                                                                                |                                       "
+ROW 29 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 30 TEXT "                                                                                |                                       "
+ROW 30 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 31 TEXT "                                                                                |                                       "
+ROW 31 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 32 TEXT "                                                                                |                                       "
+ROW 32 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 33 TEXT "                                                                                |                                       "
+ROW 33 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 34 TEXT "                                                                                |                                       "
+ROW 34 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 35 TEXT "                                                                                |                                       "
+ROW 35 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 36 TEXT "                                                                                |                                       "
+ROW 36 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 37 TEXT "                                                                                |                                       "
+ROW 37 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 38 TEXT "                                                                                |                                       "
+ROW 38 STYLES 0:80=fg=default bg=default 80:1=fg=bright-black bg=default 81:39=fg=default bg=default
+ROW 39 TEXT " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit                     "
+ROW 39 STYLES 0:99=fg=bright-black bg=default dim 99:21=fg=default bg=default

@@ -16,6 +16,7 @@ import (
 // Deps supplies data sources and environment for the interactive screen loop.
 type Deps struct {
 	Source   collector.Source
+	Network  collector.NetworkSource
 	Reader   *procfs.Reader
 	Resolver systemd.Resolver
 	Clock    collector.Clock
@@ -91,6 +92,7 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 	})
 	coord := collector.NewCoordinator(collector.Options{
 		Source:   source,
+		Network:  deps.Network,
 		Clock:    clock,
 		Interval: deps.Interval,
 	})

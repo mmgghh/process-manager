@@ -64,6 +64,14 @@ const (
 	SocketUnknown     SocketState = "UNKNOWN"
 )
 
+// String returns the stable socket state label.
+func (s SocketState) String() string {
+	if s == "" {
+		return string(SocketUnknown)
+	}
+	return string(s)
+}
+
 // SocketID is the comparable identity of a visible socket.
 type SocketID struct {
 	NetNSInode uint64
@@ -185,6 +193,20 @@ type ProxyObservation struct {
 	Listener *SocketID
 	Protocol string
 	At       time.Time
+	Endpoint string // safe operator-supplied endpoint label
+	Resolved bool   // true only after explicit hostname resolution
+	Reason   string
+}
+
+// ProxyEndpointEvidence summarizes evidence for one operator-known endpoint.
+type ProxyEndpointEvidence struct {
+	Endpoint      string
+	Protocol      string
+	State         DataState
+	Reason        string
+	Resolved      bool
+	Listener      *SocketID
+	ObservedPeers int
 }
 
 // ProxyEvidence separates launch settings from observed endpoint evidence.
@@ -193,6 +215,7 @@ type ProxyEvidence struct {
 	Reason         string
 	LaunchSettings []ProxySetting
 	Observed       []ProxyObservation
+	Endpoints      []ProxyEndpointEvidence
 }
 
 // ProxyEnvReading is the redacted proxy environment for a pinned process.

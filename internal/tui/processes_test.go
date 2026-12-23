@@ -69,8 +69,8 @@ func TestPortsLensPlaceholderAndEscapeClear(t *testing.T) {
 	if !strings.Contains(text, "Ports") {
 		t.Fatalf("ports placeholder missing:\n%s", text)
 	}
-	if !strings.Contains(strings.ToLower(text), "phase 4") {
-		t.Fatalf("ports placeholder should explain later phase:\n%s", text)
+	if !strings.Contains(text, "Loading sockets") && !strings.Contains(text, "No sockets") {
+		t.Fatalf("empty Ports lens should show honest loading/empty state:\n%s", text)
 	}
 	pressKey(app, KeyEsc)
 	if app.Lens() != "processes" {

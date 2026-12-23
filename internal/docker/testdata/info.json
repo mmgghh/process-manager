@@ -1,0 +1,1 @@
+{"ID":"test-engine","Name":"debian13","ServerVersion":"29.10.1","SecurityOptions":["name=seccomp,profile=builtin","name=rootless","name=cgroupns"],"DockerRootDir":"/home/user/.local/share/docker","Rootless":true}

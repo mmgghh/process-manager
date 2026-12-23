@@ -6,6 +6,7 @@ import (
 
 	"github.com/mmgghh/process-manager/internal/collector"
 	"github.com/mmgghh/process-manager/internal/model"
+	"github.com/mmgghh/process-manager/internal/proxy"
 	"github.com/mmgghh/process-manager/internal/search"
 )
 
@@ -17,6 +18,7 @@ const (
 	inputNone InputMode = iota
 	inputSearch
 	inputFilter
+	inputProxyEndpoint
 )
 
 type FocusArea int
@@ -29,6 +31,10 @@ const (
 const (
 	detailTabOverview = iota
 	detailTabThreads
+	detailTabSockets
+	detailTabDocker
+	detailTabProxy
+	detailTabCount
 )
 
 // SortKey selects the quick sort field.
@@ -57,20 +63,28 @@ type Filters struct {
 	Unit      string
 	State     string
 	RecentCPU bool
+	Container string
 }
 
 // Active reports whether any filter is set.
 func (f Filters) Active() bool {
-	return f.Owner != "" || f.Unit != "" || f.State != "" || f.RecentCPU
+	return f.Owner != "" || f.Unit != "" || f.State != "" || f.RecentCPU || f.Container != ""
 }
 
 // AppOptions configures App construction.
 type AppOptions struct {
-	Width, Height   int
-	Theme           Theme
-	Now             func() time.Time
-	Hostname        string
-	InitialSnapshot *model.ProcessSnapshot
+	Width, Height       int
+	Theme               Theme
+	Now                 func() time.Time
+	Hostname            string
+	InitialSnapshot     *model.ProcessSnapshot
+	InitialSockets      *model.SocketSnapshot
+	InitialOwners       model.OwnerMap
+	InitialRates        *model.RateSnapshot
+	InitialContainers   *model.ContainerSnapshot
+	InitialDockerStatus []model.DockerEngineStatus
+	InitialProxyEnv     *model.ProxyEnvReading
+	ProxyResolver       proxy.HostResolver
 }
 
 // App holds pure interactive UI state. Update consumes events and returns
@@ -100,16 +114,56 @@ type App struct {
 	hasCached      bool
 	selectedPos    int
 
-	detail        model.ProcessDetail
-	detailID      model.ProcessID
-	detailLoaded  bool
-	threads       model.ThreadList
-	threadsLoaded bool
-	detailTab     int
-	focus         FocusArea
-	argvVisible   bool
-	threadScroll  int
-	listScroll    int
+	detail             model.ProcessDetail
+	detailID           model.ProcessID
+	detailLoaded       bool
+	threads            model.ThreadList
+	threadsLoaded      bool
+	detailTab          int
+	focus              FocusArea
+	argvVisible        bool
+	threadScroll       int
+	listScroll         int
+	detailSocketIndex  int
+	detailSocketScroll int
+
+	// Network and container snapshots supplied by the async coordinator.
+	sockets        model.SocketSnapshot
+	haveSockets    bool
+	socketOwners   model.OwnerMap
+	socketRates    model.RateSnapshot
+	haveRates      bool
+	containers     model.ContainerSnapshot
+	haveContainers bool
+	dockerStatuses []model.DockerEngineStatus
+
+	// Ports lens state.
+	portQuery           search.Query
+	portFilters         PortFilters
+	portRows            []portRow
+	visibleSockets      []model.SocketID
+	socketSelectablePos []int
+	selectedSocket      model.SocketID
+	hasSelectedSocket   bool
+	socketPos           int
+	portListScroll      int
+
+	// Proxy evidence and operator-supplied endpoints.
+	proxyEnv            model.ProxyEnvReading
+	proxyEnvFor         model.ProcessID
+	haveProxyEnv        bool
+	proxyKnown          []proxy.KnownEndpoint
+	proxyEvidence       model.ProxyEvidence
+	proxyResolver       proxy.HostResolver
+	proxyResolveEnabled bool
+	proxyInput          string
+	proxyInputErr       string
+
+	// Navigation history, container detail overlay, and container picker.
+	history         []navState
+	containerOpen   bool
+	containerOpenID string
+	picker          *ContainerPicker
 
 	inputMode   InputMode
 	searchField int
@@ -150,21 +204,49 @@ func NewApp(opts AppOptions) *App {
 		hostname = "localhost"
 	}
 	app := &App{
-		width:       width,
-		height:      height,
-		theme:       theme,
-		clock:       clock,
-		now:         clock(),
-		hostname:    hostname,
-		lens:        collector.ViewProcesses,
-		focused:     true,
-		seenGen:     make(map[collector.Scope]uint64),
-		selectedPos: -1,
-		dirty:       true,
+		width:             width,
+		height:            height,
+		theme:             theme,
+		clock:             clock,
+		now:               clock(),
+		hostname:          hostname,
+		lens:              collector.ViewProcesses,
+		focused:           true,
+		seenGen:           make(map[collector.Scope]uint64),
+		selectedPos:       -1,
+		socketPos:         -1,
+		proxyResolver:     opts.ProxyResolver,
+		detailSocketIndex: -1,
+		dirty:             true,
 	}
 	if opts.InitialSnapshot != nil {
 		_ = app.applySnapshot(*opts.InitialSnapshot)
 	}
+	if opts.InitialSockets != nil {
+		app.sockets = *opts.InitialSockets
+		app.haveSockets = true
+	}
+	if opts.InitialOwners != nil {
+		app.socketOwners = opts.InitialOwners
+	}
+	if opts.InitialRates != nil {
+		app.socketRates = *opts.InitialRates
+		app.haveRates = true
+	}
+	if opts.InitialContainers != nil {
+		app.containers = *opts.InitialContainers
+		app.haveContainers = true
+	}
+	app.dockerStatuses = append([]model.DockerEngineStatus(nil), opts.InitialDockerStatus...)
+	if opts.InitialProxyEnv != nil {
+		env := *opts.InitialProxyEnv
+		env.Settings = proxy.SanitizeSettings(env.Settings)
+		app.proxyEnv = env
+		app.proxyEnvFor = app.selected
+		app.haveProxyEnv = true
+	}
+	app.rebuildPortRows()
+	app.refreshProxyEvidence()
 	return app
 }
 
@@ -177,8 +259,33 @@ func (a *App) Paused() bool { return a.paused }
 // InputActive reports whether a search or filter input mode is open.
 func (a *App) InputActive() bool { return a.inputMode != inputNone }
 
-// Query returns the current search query.
-func (a *App) Query() search.Query { return a.query }
+// Query returns the active lens search query.
+func (a *App) Query() search.Query {
+	if a.lens == collector.ViewPorts {
+		return a.portQuery
+	}
+	return a.query
+}
+
+// SocketsSnapshot returns the last accepted socket snapshot.
+func (a *App) SocketsSnapshot() model.SocketSnapshot { return a.sockets }
+
+// ContainersSnapshot returns the last accepted container snapshot.
+func (a *App) ContainersSnapshot() model.ContainerSnapshot { return a.containers }
+
+// DockerStatuses returns the last engine discovery statuses.
+func (a *App) DockerStatuses() []model.DockerEngineStatus {
+	return append([]model.DockerEngineStatus(nil), a.dockerStatuses...)
+}
+
+// Target returns the shared capture target for the current selection.
+func (a *App) Target() model.CaptureTarget { return a.CaptureTarget() }
+
+// Picker returns the reusable container picker.
+func (a *App) Picker() *ContainerPicker { return a.picker }
+
+// HistoryDepth returns the cross-lens navigation history depth.
+func (a *App) HistoryDepth() int { return len(a.history) }
 
 // SelectedID returns the selected process identity.
 func (a *App) SelectedID() model.ProcessID { return a.selected }
@@ -264,13 +371,6 @@ func (a *App) applyCollectorUpdate(up collector.Update) []Effect {
 	if up.View != "" && up.View != a.lens {
 		return nil
 	}
-	if up.Scope != collector.ScopeList && up.Scope != collector.ScopeDetail {
-		// Other scopes are introduced in later phases; still track generation.
-		if up.Generation > a.seenGen[up.Scope] {
-			a.seenGen[up.Scope] = up.Generation
-		}
-		return nil
-	}
 	seen := a.seenGen[up.Scope]
 	if up.Generation < seen {
 		return nil
@@ -306,10 +406,52 @@ func (a *App) applyCollectorUpdate(up collector.Update) []Effect {
 			a.threadsLoaded = true
 			a.clampThreadScroll()
 		}
+		if up.ProxyEnv != nil {
+			a.proxyEnv = *up.ProxyEnv
+			a.proxyEnv.Settings = proxy.SanitizeSettings(a.proxyEnv.Settings)
+			a.proxyEnvFor = up.Target
+			a.haveProxyEnv = true
+			a.refreshProxyEvidence()
+		}
 		a.dirty = true
 		return nil
+	case collector.ScopeSockets:
+		if up.Sockets != nil {
+			a.sockets = *up.Sockets
+			a.haveSockets = true
+		}
+		if up.Owners != nil {
+			a.socketOwners = up.Owners
+		} else if up.Sockets != nil {
+			a.socketOwners = model.OwnerMap{}
+		}
+		if up.Rates != nil {
+			a.socketRates = *up.Rates
+			a.haveRates = true
+		} else {
+			a.haveRates = false
+		}
+		a.rebuildPortRows()
+		a.refreshProxyEvidence()
+		a.dirty = true
+		return nil
+	case collector.ScopeContainer:
+		if up.Containers != nil {
+			a.containers = *up.Containers
+			a.haveContainers = true
+		}
+		a.dockerStatuses = append([]model.DockerEngineStatus(nil), up.DockerStatuses...)
+		if a.picker != nil && a.picker.IsOpen() {
+			a.picker.Open(a.containers.Containers)
+		}
+		a.rebuildRows()
+		a.rebuildPortRows()
+		a.refreshProxyEvidence()
+		a.dirty = true
+		return nil
+	default:
+		return nil
 	}
-	return nil
 }
 
 func findExited(slice []model.Process, id model.ProcessID) (model.Process, bool) {
@@ -363,11 +505,30 @@ func (a *App) clearDetail() {
 	a.threads = model.ThreadList{}
 	a.threadsLoaded = false
 	a.threadScroll = 0
+	a.detailSocketIndex = 0
+	a.detailSocketScroll = 0
+}
+
+func (a *App) resetProxyForTarget() {
+	a.proxyEnv = model.ProxyEnvReading{}
+	a.proxyEnvFor = model.ProcessID{}
+	a.haveProxyEnv = false
+	a.refreshProxyEvidence()
 }
 
 func (a *App) handleKey(ev KeyEvent) []Effect {
 	if ev.Key == KeyCtrlC {
 		return []Effect{QuitEffect{}}
+	}
+	if a.picker != nil && a.picker.IsOpen() {
+		id, accepted, changed := a.picker.Update(ev)
+		if accepted {
+			return a.OpenContainer(id)
+		}
+		if changed {
+			a.dirty = true
+		}
+		return nil
 	}
 	if a.helpOpen {
 		if ev.Key == KeyEsc || (ev.Key == KeyRune && ev.Rune == '?') {
@@ -382,6 +543,28 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 	}
 	if a.inputMode != inputNone {
 		return a.handleInputKey(ev)
+	}
+	if a.containerOpen {
+		switch ev.Key {
+		case KeyEsc:
+			if state, ok := a.popNavState(); ok {
+				return a.restoreNavState(state)
+			}
+			a.containerOpen = false
+			a.containerOpenID = ""
+			a.dirty = true
+			return nil
+		case KeyRune:
+			switch ev.Rune {
+			case '1':
+				return a.switchLens(collector.ViewProcesses)
+			case '2':
+				return a.switchLens(collector.ViewPorts)
+			case 'q':
+				return []Effect{QuitEffect{}}
+			}
+		}
+		return nil
 	}
 	switch ev.Key {
 	case KeyUp:
@@ -420,30 +603,38 @@ func (a *App) handleNormalRune(r rune) []Effect {
 	case '2':
 		return a.switchLens(collector.ViewPorts)
 	case '/':
-		if a.lens == collector.ViewProcesses {
-			a.inputMode = inputSearch
-			a.searchField = 0
-			a.dirty = true
-		}
+		a.inputMode = inputSearch
+		a.searchField = 0
+		a.dirty = true
 		return nil
 	case 'f':
-		if a.lens == collector.ViewProcesses {
-			a.inputMode = inputFilter
-			a.filterField = 0
-			a.dirty = true
-		}
+		a.inputMode = inputFilter
+		a.filterField = 0
+		a.dirty = true
 		return nil
 	case 's':
+		if a.lens != collector.ViewProcesses {
+			return nil
+		}
 		a.sortKey = (a.sortKey + 1) % 3
 		a.dirty = true
 		return a.rebuildRows()
 	case 'j':
+		if a.lens == collector.ViewPorts {
+			return a.movePortSelection(1)
+		}
 		if a.focus == focusDetail && a.detailTab == detailTabThreads {
+			return a.handleDown()
+		}
+		if a.focus == focusDetail && a.detailTab == detailTabSockets {
 			return a.handleDown()
 		}
 		return a.moveSelection(1)
 	case 'k':
-		if a.focus == focusDetail && a.detailTab == detailTabThreads {
+		if a.lens == collector.ViewPorts {
+			return a.movePortSelection(-1)
+		}
+		if a.focus == focusDetail && (a.detailTab == detailTabThreads || a.detailTab == detailTabSockets) {
 			return a.handleUp()
 		}
 		if a.showKernel || a.hasKernelThreads() {
@@ -453,14 +644,23 @@ func (a *App) handleNormalRune(r rune) []Effect {
 		}
 		return a.moveSelection(-1)
 	case 'K':
+		if a.lens != collector.ViewProcesses {
+			return nil
+		}
 		a.showKernel = !a.showKernel
 		a.dirty = true
 		return a.rebuildRows()
 	case 'S':
+		if a.lens != collector.ViewProcesses {
+			return nil
+		}
 		a.reverse = !a.reverse
 		a.dirty = true
 		return a.rebuildRows()
 	case 't':
+		if a.lens != collector.ViewProcesses {
+			return nil
+		}
 		a.tree = !a.tree
 		a.dirty = true
 		return a.rebuildRows()
@@ -469,16 +669,36 @@ func (a *App) handleNormalRune(r rune) []Effect {
 		a.dirty = true
 		return []Effect{PauseEffect{Paused: a.paused}}
 	case 'r':
+		if a.lens == collector.ViewPorts {
+			a.dirty = true
+			return []Effect{RefreshEffect{Scope: collector.ScopeSockets}, RefreshEffect{Scope: collector.ScopeContainer}}
+		}
 		effects := []Effect{RefreshEffect{Scope: collector.ScopeList}}
 		if a.detailVisible() && !a.selected.IsZero() {
 			effects = append(effects, RefreshEffect{Scope: collector.ScopeDetail})
 		}
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeSockets}, RefreshEffect{Scope: collector.ScopeContainer})
 		a.dirty = true
 		return effects
 	case 'v':
-		if !a.selected.IsZero() {
+		if a.lens == collector.ViewProcesses && !a.selected.IsZero() {
 			a.argvVisible = !a.argvVisible
 			a.dirty = true
+		}
+		return nil
+	case 'C':
+		return a.openContainerForSelectedProcess()
+	case 'e':
+		if a.lens == collector.ViewProcesses && a.focus == focusDetail && a.detailTab == detailTabProxy && !a.selected.IsZero() {
+			a.inputMode = inputProxyEndpoint
+			a.proxyInput = ""
+			a.proxyInputErr = ""
+			a.dirty = true
+		}
+		return nil
+	case 'd':
+		if a.lens == collector.ViewProcesses && a.focus == focusDetail && a.detailTab == detailTabProxy && !a.selected.IsZero() {
+			a.ResolveProxyEndpoints(nil)
 		}
 		return nil
 	case '?':
@@ -499,7 +719,16 @@ func (a *App) switchLens(view collector.ViewID) []Effect {
 	a.focus = focusList
 	a.argvVisible = false
 	a.helpOpen = false
+	a.containerOpen = false
+	a.containerOpenID = ""
+	a.history = nil
+	if a.picker != nil {
+		a.picker.Close()
+	}
 	a.clearDetail()
+	if view == collector.ViewPorts {
+		a.rebuildPortRows()
+	}
 	a.dirty = true
 	return []Effect{ViewEffect{View: view}}
 }
@@ -513,33 +742,97 @@ func (a *App) hasKernelThreads() bool {
 	return false
 }
 
-func (a *App) handleUp() []Effect {
-	if a.focus == focusDetail && a.detailTab == detailTabThreads {
-		a.threadScroll--
-		a.clampThreadScroll()
-		a.dirty = true
+func (a *App) detailSockets() []portRow {
+	proc, ok := a.selectedProcess()
+	if !ok {
 		return nil
+	}
+	return a.processSocketRows(proc)
+}
+
+func (a *App) clampDetailSocketIndex() {
+	rows := a.detailSockets()
+	if len(rows) == 0 {
+		a.detailSocketIndex = 0
+		a.detailSocketScroll = 0
+		return
+	}
+	if a.detailSocketIndex < 0 {
+		a.detailSocketIndex = 0
+	}
+	if a.detailSocketIndex >= len(rows) {
+		a.detailSocketIndex = len(rows) - 1
+	}
+}
+
+func (a *App) moveDetailSocket(delta int) []Effect {
+	rows := a.detailSockets()
+	if len(rows) == 0 {
+		return nil
+	}
+	a.clampDetailSocketIndex()
+	a.detailSocketIndex += delta
+	if a.detailSocketIndex < 0 {
+		a.detailSocketIndex = 0
+	}
+	if a.detailSocketIndex >= len(rows) {
+		a.detailSocketIndex = len(rows) - 1
+	}
+	a.dirty = true
+	return nil
+}
+
+func (a *App) handleUp() []Effect {
+	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabThreads:
+			a.threadScroll--
+			a.clampThreadScroll()
+			a.dirty = true
+			return nil
+		case detailTabSockets:
+			return a.moveDetailSocket(-1)
+		}
+	}
+	if a.lens == collector.ViewPorts {
+		return a.movePortSelection(-1)
 	}
 	return a.moveSelection(-1)
 }
 
 func (a *App) handleDown() []Effect {
-	if a.focus == focusDetail && a.detailTab == detailTabThreads {
-		a.threadScroll++
-		a.clampThreadScroll()
-		a.dirty = true
-		return nil
+	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabThreads:
+			a.threadScroll++
+			a.clampThreadScroll()
+			a.dirty = true
+			return nil
+		case detailTabSockets:
+			return a.moveDetailSocket(1)
+		}
+	}
+	if a.lens == collector.ViewPorts {
+		return a.movePortSelection(1)
 	}
 	return a.moveSelection(1)
 }
 
 func (a *App) handlePage(dir int) []Effect {
-	if a.focus == focusDetail && a.detailTab == detailTabThreads {
-		page := a.threadPage()
-		a.threadScroll += dir * page
-		a.clampThreadScroll()
-		a.dirty = true
-		return nil
+	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabThreads:
+			page := a.threadPage()
+			a.threadScroll += dir * page
+			a.clampThreadScroll()
+			a.dirty = true
+			return nil
+		case detailTabSockets:
+			return a.moveDetailSocket(dir * 8)
+		}
+	}
+	if a.lens == collector.ViewPorts {
+		return a.movePortPage(dir)
 	}
 	page := a.listPageRows()
 	if page < 1 {
@@ -559,10 +852,21 @@ func (a *App) handlePage(dir int) []Effect {
 }
 
 func (a *App) handleHome() []Effect {
-	if a.focus == focusDetail && a.detailTab == detailTabThreads {
-		a.threadScroll = 0
-		a.dirty = true
-		return nil
+	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabThreads:
+			a.threadScroll = 0
+			a.dirty = true
+			return nil
+		case detailTabSockets:
+			a.detailSocketIndex = 0
+			a.detailSocketScroll = 0
+			a.dirty = true
+			return nil
+		}
+	}
+	if a.lens == collector.ViewPorts {
+		return a.selectPortHome()
 	}
 	if len(a.selectablePos) > 0 {
 		return a.selectPos(0)
@@ -571,11 +875,24 @@ func (a *App) handleHome() []Effect {
 }
 
 func (a *App) handleEnd() []Effect {
-	if a.focus == focusDetail && a.detailTab == detailTabThreads {
-		a.threadScroll = len(a.threads.Threads)
-		a.clampThreadScroll()
-		a.dirty = true
-		return nil
+	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabThreads:
+			a.threadScroll = len(a.threads.Threads)
+			a.clampThreadScroll()
+			a.dirty = true
+			return nil
+		case detailTabSockets:
+			rows := a.detailSockets()
+			if len(rows) > 0 {
+				a.detailSocketIndex = len(rows) - 1
+			}
+			a.dirty = true
+			return nil
+		}
+	}
+	if a.lens == collector.ViewPorts {
+		return a.selectPortEnd()
 	}
 	if len(a.selectablePos) > 0 {
 		return a.selectPos(len(a.selectablePos) - 1)
@@ -584,7 +901,22 @@ func (a *App) handleEnd() []Effect {
 }
 
 func (a *App) handleEnter() []Effect {
+	if a.lens == collector.ViewPorts {
+		return a.inspectSelectedPort()
+	}
 	if a.focus == focusDetail {
+		switch a.detailTab {
+		case detailTabSockets:
+			rows := a.detailSockets()
+			a.clampDetailSocketIndex()
+			if len(rows) == 0 {
+				return nil
+			}
+			row := rows[a.detailSocketIndex]
+			return a.jumpToPortsForSocket(row.socket.ID, row.socket.ID.Local.Port())
+		case detailTabDocker:
+			return a.openContainerForSelectedProcess()
+		}
 		return nil
 	}
 	if a.selected.IsZero() {
@@ -592,14 +924,30 @@ func (a *App) handleEnter() []Effect {
 	}
 	a.focus = focusDetail
 	a.dirty = true
+	effects := []Effect{}
 	if !a.detailLoaded || a.detailID != a.selected || !a.threadsLoaded {
-		return []Effect{RefreshEffect{Scope: collector.ScopeDetail}}
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeDetail})
 	}
-	return nil
+	if a.detailTab == detailTabSockets {
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeSockets})
+	} else if a.detailTab == detailTabDocker {
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeContainer})
+	}
+	return effects
 }
 
 func (a *App) handleEscape() []Effect {
-	if a.query.Text != "" || a.query.MatchCase || a.query.ExactName || a.filters.Active() {
+	if state, ok := a.popNavState(); ok {
+		return a.restoreNavState(state)
+	}
+	if a.lens == collector.ViewPorts {
+		if a.portQuery.Text != "" || a.portQuery.MatchCase || a.portQuery.ExactName || a.portFilters.Active() {
+			a.portQuery = search.Query{}
+			a.portFilters = PortFilters{}
+			a.dirty = true
+			return a.rebuildPortRowsEffects()
+		}
+	} else if a.query.Text != "" || a.query.MatchCase || a.query.ExactName || a.filters.Active() {
 		a.query = search.Query{}
 		a.filters = Filters{}
 		a.dirty = true
@@ -617,19 +965,34 @@ func (a *App) handleEscape() []Effect {
 	return nil
 }
 
+func (a *App) rebuildPortRowsEffects() []Effect {
+	a.rebuildPortRows()
+	return nil
+}
+
 func (a *App) handleTab(dir int) []Effect {
 	if a.focus != focusDetail {
 		return nil
 	}
-	a.detailTab = (a.detailTab + dir + 2) % 2
+	a.detailTab = (a.detailTab + dir + detailTabCount) % detailTabCount
 	a.dirty = true
 	if a.selected.IsZero() {
 		return nil
 	}
+	var effects []Effect
 	if !a.detailLoaded || a.detailID != a.selected || (a.detailTab == detailTabThreads && !a.threadsLoaded) {
-		return []Effect{RefreshEffect{Scope: collector.ScopeDetail}}
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeDetail})
 	}
-	return nil
+	switch a.detailTab {
+	case detailTabSockets:
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeSockets})
+		a.clampDetailSocketIndex()
+	case detailTabDocker:
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeContainer})
+	case detailTabProxy:
+		effects = append(effects, RefreshEffect{Scope: collector.ScopeDetail})
+	}
+	return effects
 }
 
 func (a *App) moveSelection(delta int) []Effect {
@@ -669,6 +1032,7 @@ func (a *App) selectPos(pos int) []Effect {
 	a.hasCached = true
 	a.argvVisible = false
 	a.clearDetail()
+	a.resetProxyForTarget()
 	a.dirty = true
 	effects := []Effect{TargetEffect{ID: id}}
 	if a.detailVisible() {
@@ -679,17 +1043,25 @@ func (a *App) selectPos(pos int) []Effect {
 
 func (a *App) listPageRows() int {
 	if a.width >= wideLayoutMinCols {
-		n := a.height - 5
+		n := a.height - 6
 		if n < 1 {
 			n = 1
 		}
 		return n
 	}
-	n := a.height - 6
+	n := a.height - 7
 	if n < 1 {
 		n = 1
 	}
 	return n
+}
+
+func (a *App) mainHeight() int {
+	h := a.height - 5
+	if h < 0 {
+		h = 0
+	}
+	return h
 }
 
 func (a *App) threadPage() int {
@@ -700,7 +1072,7 @@ func (a *App) threadPage() int {
 }
 
 func (a *App) visibleThreadRows() int {
-	n := a.height - 9
+	n := a.height - 10
 	if n < 1 {
 		n = 1
 	}
@@ -738,35 +1110,44 @@ func (a *App) Render(dst *Surface) {
 		a.renderHelp(dst)
 		return
 	}
+	if a.picker != nil && a.picker.IsOpen() {
+		a.renderPicker(dst)
+		return
+	}
 	a.renderHeader(dst)
 	if h > 1 {
 		a.renderBar(dst)
 	}
 	if h > 2 {
-		dst.Fill(0, 2, w, 1, "-", a.theme.Rule)
+		a.renderTargetBar(dst, 2, w)
 	}
 	if h > 3 {
+		dst.Fill(0, 3, w, 1, "-", a.theme.Rule)
 		a.renderFooter(dst)
 	}
-	mainY := 3
-	mainH := h - 4
+	mainY := 4
+	mainH := h - 5
 	if mainH < 0 {
 		mainH = 0
 	}
 	if mainH == 0 {
 		return
 	}
+	if a.containerOpen {
+		a.renderContainerDetail(dst, 0, mainY, w, mainH)
+		return
+	}
 	if a.lens == collector.ViewPorts {
-		a.renderPortsPlaceholder(dst, 0, mainY, w, mainH)
+		a.renderPorts(dst, mainY, w, mainH)
 		return
 	}
 	if w >= wideLayoutMinCols {
-		listW := w * 64 / 100
+		listW := w * 67 / 100
 		if listW < 50 {
 			listW = 50
 		}
-		if listW > w-45 {
-			listW = w - 45
+		if listW > w-39 {
+			listW = w - 39
 		}
 		if listW < 20 {
 			listW = w / 2
@@ -850,6 +1231,9 @@ func (a *App) renderHeader(dst *Surface) {
 		segs = append(segs, segment{" · kernel:on", a.theme.Label})
 	}
 	count := fmt.Sprintf("%d/%d", a.matchCount, a.totalCount)
+	if a.lens == collector.ViewPorts {
+		count = fmt.Sprintf("%d/%d sockets", len(a.visibleSockets), len(a.sockets.Sockets))
+	}
 	countW := displayWidth(count)
 	limit := w - countW - 1
 	if limit < 0 {
@@ -863,7 +1247,7 @@ func (a *App) renderBar(dst *Surface) {
 	w, _ := dst.Size()
 	activeStyle := a.theme.Accent
 	inactiveStyle := a.theme.Muted
-	segs := make([]segment, 0, 12)
+	segs := make([]segment, 0, 16)
 	if a.lens == collector.ViewProcesses {
 		segs = append(segs, segment{"[1 Processes]", activeStyle}, segment{" ", a.theme.Text})
 	} else {
@@ -903,12 +1287,7 @@ func (a *App) renderBar(dst *Surface) {
 			}
 		}
 		if a.inputMode == inputFilter || a.filters.Active() {
-			if len(segs) > 2 {
-				segs = append(segs, segment{"  ", a.theme.Text})
-			} else {
-				segs = append(segs, segment{"  ", a.theme.Text})
-			}
-			segs = append(segs, segment{"Filters", a.theme.Label})
+			segs = append(segs, segment{"  Filters", a.theme.Label})
 			fieldStyle := func(idx int) Style {
 				if a.inputMode == inputFilter && a.filterField == idx {
 					return a.theme.Accent
@@ -931,18 +1310,89 @@ func (a *App) renderBar(dst *Surface) {
 			if a.filters.RecentCPU {
 				recent = "on"
 			}
+			container := a.filters.Container
+			if a.inputMode == inputFilter && a.filterField == 4 {
+				container += "_"
+			}
 			segs = append(segs,
 				segment{"  owner:" + owner, fieldStyle(0)},
 				segment{"  unit:" + unit, fieldStyle(1)},
 				segment{"  state:" + state, fieldStyle(2)},
 				segment{"  recent CPU:" + recent, fieldStyle(3)},
+				segment{"  container:" + container, fieldStyle(4)},
 			)
 		}
 		if len(segs) == 2 && a.inputMode == inputNone {
 			segs = append(segs, segment{"  / search · f filters · s sort · ? help", a.theme.Muted})
 		}
-	} else if a.inputMode == inputNone {
-		segs = append(segs, segment{"  Ports lens placeholder", a.theme.Muted})
+	} else {
+		if a.inputMode == inputSearch || a.portQuery.Text != "" || a.portQuery.MatchCase || a.portQuery.ExactName {
+			segs = append(segs, segment{"  / ", a.theme.Label})
+			qstyle := a.theme.Text
+			if a.inputMode == inputSearch && a.searchField == 0 {
+				qstyle = a.theme.Accent
+			}
+			qtext := a.portQuery.Text
+			if a.inputMode == inputSearch && a.searchField == 0 {
+				qtext += "_"
+			}
+			segs = append(segs, segment{qtext, qstyle})
+			mcStyle := a.theme.Text
+			if a.inputMode == inputSearch && a.searchField == 1 {
+				mcStyle = a.theme.Selected
+			}
+			exStyle := a.theme.Text
+			if a.inputMode == inputSearch && a.searchField == 2 {
+				exStyle = a.theme.Selected
+			}
+			segs = append(segs,
+				segment{"  " + checkbox(a.portQuery.MatchCase, "Match case"), mcStyle},
+				segment{"  " + checkbox(a.portQuery.ExactName, "Exact name"), exStyle},
+			)
+			if row, ok := a.selectedPortRow(); ok && row.matchField != "" {
+				segs = append(segs, segment{"  match: " + row.matchField, a.theme.Label})
+			}
+		}
+		if a.inputMode == inputFilter || a.portFilters.Active() {
+			segs = append(segs, segment{"  Filters", a.theme.Label})
+			fieldStyle := func(idx int) Style {
+				if a.inputMode == inputFilter && a.filterField == idx {
+					return a.theme.Accent
+				}
+				return a.theme.Text
+			}
+			proto := a.portFilters.Transport
+			if proto == "" {
+				proto = "all"
+			}
+			state := a.portFilters.State
+			if state == "" {
+				state = "any"
+			}
+			owner := a.portFilters.Owner
+			if a.inputMode == inputFilter && a.filterField == 2 {
+				owner += "_"
+			}
+			container := a.portFilters.Container
+			if a.inputMode == inputFilter && a.filterField == 3 {
+				container += "_"
+			}
+			segs = append(segs,
+				segment{"  proto:" + proto, fieldStyle(0)},
+				segment{"  state:" + state, fieldStyle(1)},
+				segment{"  owner:" + owner, fieldStyle(2)},
+				segment{"  container:" + container, fieldStyle(3)},
+			)
+		}
+		if len(segs) == 2 && a.inputMode == inputNone {
+			segs = append(segs, segment{"  / search · f filters · Enter inspect", a.theme.Muted})
+		}
+	}
+	if a.inputMode == inputProxyEndpoint {
+		segs = append(segs, segment{"  Proxy endpoint: " + displayProxyInput(a.proxyInput) + "_", a.theme.Accent})
+		if a.proxyInputErr != "" {
+			segs = append(segs, segment{"  " + a.proxyInputErr, a.theme.Warning})
+		}
 	}
 	putSegments(dst, 0, 1, w, segs)
 }
@@ -963,26 +1413,16 @@ func (a *App) renderFooter(dst *Surface) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	full := "1 Processes  2 Ports  / search  f filters  s sort  S reverse  t tree  k kernel  Space pause  r refresh  v argv  Enter detail  ? help  q quit"
-	compact := "1/2 lens  / search  f filter  s sort  t tree  k kernel  Space pause  r refresh  ? help  q quit"
-	text := full
-	if w < 130 {
-		text = compact
+	full := " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit"
+	compact := " 1/2 lens  / search  f filter  Enter detail  ? help  q quit"
+	text := compact
+	if w > len(full)+1 {
+		text = full
 	}
-	dst.PutText(0, h-1, w, " "+text, a.theme.Muted)
-}
-
-func (a *App) renderPortsPlaceholder(dst *Surface, x, y, w, h int) {
-	if h <= 0 {
-		return
+	if displayWidth(text) > w {
+		text = SanitizeDisplay(text, w)
 	}
-	dst.PutText(x, y, w, " Ports", a.theme.Accent)
-	if h > 1 {
-		dst.PutText(x, y+1, w, " Ports lens placeholder — available in Phase 4.", a.theme.Text)
-	}
-	if h > 2 {
-		dst.PutText(x, y+2, w, " Press 1 or Esc to return to Processes.", a.theme.Muted)
-	}
+	dst.PutText(0, h-1, w, text, a.theme.Muted)
 }
 
 func (a *App) renderHelp(dst *Surface) {
@@ -990,17 +1430,21 @@ func (a *App) renderHelp(dst *Surface) {
 	lines := []segment{
 		{" Help — Process Inspector", a.theme.Accent},
 		{"", a.theme.Text},
-		{" 1 Processes lens    2 Ports lens", a.theme.Text},
-		{" / Search  (Tab moves between text, Match case, Exact name)   Esc clear/close", a.theme.Text},
-		{" f Filters (owner, unit, state, recent CPU)   Tab/Shift-Tab move fields   Esc clear", a.theme.Text},
-		{" s Cycle sort (CPU, RAM, swap)    S Reverse sort", a.theme.Text},
-		{" t Tree view    k/K Kernel threads toggle (k also moves up when no kernel threads)", a.theme.Text},
-		{" Up/Down j/k PgUp/PgDn Home/End Navigate list or threads", a.theme.Text},
-		{" Enter Inspect details    Tab/Shift-Tab Detail tabs (Overview, Threads)", a.theme.Text},
+		{" 1 Processes lens    2 Ports lens    / Search (Tab: text, Match case, Exact name)", a.theme.Text},
+		{" f Filters (Processes: owner, unit, state, recent CPU, container)", a.theme.Text},
+		{"            (Ports: protocol, state, owner, container)   Esc clear", a.theme.Text},
+		{" s Cycle sort (CPU, RAM, swap)    S Reverse sort    t Tree view", a.theme.Text},
+		{" k/K Kernel threads toggle (k moves up when none shown)", a.theme.Text},
+		{" Up/Down j/k PgUp/PgDn Home/End Navigate rows, threads, or sockets", a.theme.Text},
+		{" Enter Inspect details / Inspect owner / jump to Ports on a socket", a.theme.Text},
+		{" Tab/Shift-Tab Detail tabs: Overview, Threads, Sockets, Docker, Proxy", a.theme.Text},
 		{" v Reveal/hide arguments (resets whenever the target changes)", a.theme.Text},
-		{" Space Pause/resume watch    r Refresh now", a.theme.Text},
+		{" C Container details or searchable container picker", a.theme.Text},
+		{" e Proxy endpoint entry (host:port)    d Resolve hostname explicitly", a.theme.Text},
+		{" Space Pause/resume watch    r Refresh now    Esc back/clear", a.theme.Text},
 		{" ? Toggle help    q or Ctrl-C quit", a.theme.Text},
 		{"", a.theme.Text},
+		{" Restricted details need the optional helper (not installed in this build).", a.theme.Muted},
 		{" Press ? or Esc to close · q or Ctrl-C to quit", a.theme.Muted},
 	}
 	for i, line := range lines {

@@ -1,0 +1,20 @@
+{
+  "Id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "Name":"/nginx-web",
+  "Image":"sha256:abc123",
+  "State":{"Status":"running","Running":true,"Pid":4321,"StartedAt":"2026-12-23T01:02:03.456789Z"},
+  "Config":{"Image":"nginx:latest","Labels":{"com.example.note":"ok","com.example.escape":"\u001b[2J\u202e"}},
+  "HostConfig":{"NetworkMode":"bridge"},
+  "NetworkSettings":{
+    "SandboxKey":"/var/run/docker/netns/abcdef123456",
+    "Ports":{
+      "80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8080"}],
+      "53/udp":[{"HostIp":"127.0.0.1","HostPort":"5353"}],
+      "443/tcp":[{"HostIp":"::1","HostPort":"8443"}],
+      "9000/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]
+    }
+  },
+  "RestartCount":2,
+  "CgroupID":98765,
+  "NetNSInode":4026532628
+}

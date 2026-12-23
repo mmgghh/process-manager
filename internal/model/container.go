@@ -54,6 +54,11 @@ type Container struct {
 	NetNSInode   uint64
 	ContainerPID int
 	RestartCount int
+	// SandboxKey is the opaque Docker sandbox/netns hint from inspect.
+	SandboxKey string
+	// DataState and Reason describe this container record's collection state.
+	DataState DataState
+	Reason    string
 }
 
 // ContainerSnapshot is a list of containers from one Docker engine.

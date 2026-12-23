@@ -1,0 +1,49 @@
+SIZE 80x24
+ROW 0 TEXT " Process Inspector · debian13 · watch 1s · data 0.3s old · sort cpu% desc    3/3"
+ROW 0 STYLES 0:18=fg=default bg=default bold 18:11=fg=default bg=default italic 29:11=fg=default bg=default dim 40:16=fg=default bg=default 56:17=fg=default bg=default dim 73:4=fg=default bg=default 77:3=fg=default bg=default italic
+ROW 1 TEXT "[1 Processes] [2 Ports]                                                         "
+ROW 1 STYLES 0:13=fg=default bg=default bold 13:1=fg=default bg=default 14:9=fg=default bg=default dim 23:57=fg=default bg=default
+ROW 2 TEXT " Target: process 101 nginx                                                      "
+ROW 2 STYLES 0:80=fg=default bg=default italic
+ROW 3 TEXT "--------------------------------------------------------------------------------"
+ROW 3 STYLES 0:80=fg=default bg=default dim italic
+ROW 4 TEXT " Details · 101 nginx · web · nginx.service                                      "
+ROW 4 STYLES 0:26=fg=default bg=default bold 26:16=fg=default bg=default italic 42:38=fg=default bg=default
+ROW 5 TEXT "Overview [Threads] Sockets Docker Proxy                                         "
+ROW 5 STYLES 0:8=fg=default bg=default dim 8:1=fg=default bg=default 9:9=fg=default bg=default reverse 18:1=fg=default bg=default 19:7=fg=default bg=default dim 26:1=fg=default bg=default 27:6=fg=default bg=default dim 33:1=fg=default bg=default 34:5=fg=default bg=default dim 39:41=fg=default bg=default
+ROW 6 TEXT " Threads · 101 · 2 threads                                                      "
+ROW 6 STYLES 0:26=fg=default bg=default italic 26:54=fg=default bg=default
+ROW 7 TEXT "                                                                                "
+ROW 7 STYLES 0:80=fg=default bg=default
+ROW 8 TEXT " TID      STATE  NAME                 CPU%                                      "
+ROW 8 STYLES 0:42=fg=default bg=default italic 42:38=fg=default bg=default
+ROW 9 TEXT "      101 R      nginx                                                      7.5%"
+ROW 9 STYLES 0:80=fg=default bg=default
+ROW 10 TEXT "      102 S      worker                                                  waiting"
+ROW 10 STYLES 0:80=fg=default bg=default
+ROW 11 TEXT "                                                                                "
+ROW 11 STYLES 0:80=fg=default bg=default
+ROW 12 TEXT "                                                                                "
+ROW 12 STYLES 0:80=fg=default bg=default
+ROW 13 TEXT "                                                                                "
+ROW 13 STYLES 0:80=fg=default bg=default
+ROW 14 TEXT "                                                                                "
+ROW 14 STYLES 0:80=fg=default bg=default
+ROW 15 TEXT "                                                                                "
+ROW 15 STYLES 0:80=fg=default bg=default
+ROW 16 TEXT "                                                                                "
+ROW 16 STYLES 0:80=fg=default bg=default
+ROW 17 TEXT "                                                                                "
+ROW 17 STYLES 0:80=fg=default bg=default
+ROW 18 TEXT "                                                                                "
+ROW 18 STYLES 0:80=fg=default bg=default
+ROW 19 TEXT "                                                                                "
+ROW 19 STYLES 0:80=fg=default bg=default
+ROW 20 TEXT "                                                                                "
+ROW 20 STYLES 0:80=fg=default bg=default
+ROW 21 TEXT "                                                                                "
+ROW 21 STYLES 0:80=fg=default bg=default
+ROW 22 TEXT "                                                                                "
+ROW 22 STYLES 0:80=fg=default bg=default
+ROW 23 TEXT " 1/2 lens  / search  f filter  Enter detail  ? help  q quit                     "
+ROW 23 STYLES 0:59=fg=default bg=default dim 59:21=fg=default bg=default

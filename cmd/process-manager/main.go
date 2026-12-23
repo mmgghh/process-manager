@@ -6,11 +6,17 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/mmgghh/process-manager/internal/buildinfo"
+	"github.com/mmgghh/process-manager/internal/collector"
+	"github.com/mmgghh/process-manager/internal/docker"
+	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/procfs"
+	"github.com/mmgghh/process-manager/internal/sockets"
 	"github.com/mmgghh/process-manager/internal/systemd"
 	"github.com/mmgghh/process-manager/internal/tui"
 )
@@ -55,7 +61,13 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 	defer stop()
 	reader := procfs.New(procfs.Options{})
 	resolver := systemd.NewDBusResolver()
-	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Reader: reader, Resolver: resolver}); err != nil {
+	root := procfs.Root("/proc")
+	network := collector.NewNetworkCollector(collector.NetworkOptions{
+		Root:       root,
+		Dump:       sockets.Dump,
+		Containers: dockerPoller(os.Getuid(), os.Getenv("DOCKER_HOST")),
+	})
+	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Network: network, Reader: reader, Resolver: resolver}); err != nil {
 		fmt.Fprintln(stderr, "process-manager: terminal session ended with an error")
 		return 1
 	}
@@ -71,4 +83,62 @@ func isTerminal(f *os.File) bool {
 		uintptr(unsafe.Pointer(&termios)),
 	)
 	return errno == 0
+}
+
+// dockerPoller discovers local Unix Docker engines and returns cached client
+// snapshots. It never shells out to the Docker CLI or reads Docker config files.
+func dockerPoller(uid int, dockerHost string) func(context.Context) (model.ContainerSnapshot, []model.DockerEngineStatus) {
+	var mu sync.Mutex
+	clients := map[string]*docker.Client{}
+	var statuses []model.DockerEngineStatus
+	var lastDiscover time.Time
+	return func(ctx context.Context) (model.ContainerSnapshot, []model.DockerEngineStatus) {
+		mu.Lock()
+		if len(statuses) == 0 || time.Since(lastDiscover) >= 5*time.Second {
+			statuses = docker.Discover(ctx, uid, dockerHost)
+			lastDiscover = time.Now()
+			for i := range statuses {
+				path := statuses[i].Engine.SocketPath
+				if path == "" {
+					continue
+				}
+				if _, ok := clients[path]; !ok {
+					clients[path] = docker.NewClient(statuses[i].Engine)
+				}
+			}
+		}
+		current := append([]model.DockerEngineStatus(nil), statuses...)
+		clientList := make([]*docker.Client, len(current))
+		for i := range current {
+			if current[i].State == model.Measured {
+				clientList[i] = clients[current[i].Engine.SocketPath]
+			}
+		}
+		mu.Unlock()
+		for i := range current {
+			if current[i].State != model.Measured || clientList[i] == nil {
+				continue
+			}
+			snap := clientList[i].Snapshot(ctx)
+			mu.Lock()
+			statuses[i] = current[i]
+			mu.Unlock()
+			return snap, current
+		}
+		state := model.Unavailable
+		reason := "no Docker engine socket found"
+		if len(current) > 0 {
+			state = current[0].State
+			reason = current[0].Reason
+			if state == model.Measured {
+				state = model.Unavailable
+			}
+		}
+		return model.ContainerSnapshot{
+			State:      state,
+			Reason:     reason,
+			ObservedAt: time.Now(),
+			Engine:     model.DockerEngine{Mode: model.DockerModeUnknown},
+		}, current
+	}
 }

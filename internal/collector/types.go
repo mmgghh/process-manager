@@ -83,4 +83,11 @@ type Update struct {
 	Snapshot   *model.ProcessSnapshot
 	Detail     *model.ProcessDetail
 	Threads    *model.ThreadList
+
+	Sockets        *model.SocketSnapshot
+	Owners         model.OwnerMap
+	Rates          *model.RateSnapshot
+	Containers     *model.ContainerSnapshot
+	DockerStatuses []model.DockerEngineStatus
+	ProxyEnv       *model.ProxyEnvReading
 }

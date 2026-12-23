@@ -1,0 +1,3 @@
+[
+  {"Id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","Names":["/nginx-web"],"Image":"nginx:latest","State":"running","Labels":{"com.example.note":"ok"},"HostConfig":{"NetworkMode":"bridge"}}
+]

@@ -1,0 +1,16 @@
+{
+  "Id":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+  "Name":"/web",
+  "Image":"sha256:def456",
+  "State":{"Status":"running","Running":true,"Pid":4322,"StartedAt":"2026-12-23T02:03:04Z"},
+  "Config":{"Image":"nginx:latest","Labels":{}},
+  "HostConfig":{"NetworkMode":"bridge"},
+  "NetworkSettings":{
+    "SandboxKey":"/var/run/docker/netns/123456abcdef",
+    "Ports":{
+      "6000/tcp":[{"HostIp":"127.0.0.1","HostPort":"6000"}],
+      "6000/udp":[{"HostIp":"127.0.0.1","HostPort":"6000"}]
+    }
+  },
+  "RestartCount":0
+}

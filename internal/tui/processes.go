@@ -109,6 +109,7 @@ func (a *App) rebuildRows() []Effect {
 	if changed {
 		a.argvVisible = false
 		a.clearDetail()
+		a.resetProxyForTarget()
 		if !a.selected.IsZero() {
 			effects = append(effects, TargetEffect{ID: a.selected})
 			if a.detailVisible() {
@@ -133,6 +134,11 @@ func (a *App) matchesFilters(p model.Process) bool {
 	}
 	if f.RecentCPU && !(p.CPU.State == model.Measured && p.CPU.Value > 0) {
 		return false
+	}
+	if f.Container != "" {
+		if !containsFold(a.containerLabelForProcess(p), f.Container) && !containsFold(p.ContainerID, f.Container) {
+			return false
+		}
 	}
 	return true
 }
@@ -349,7 +355,7 @@ func allColumns() []colSpec {
 		{kind: colSwap, title: "SWAP", width: 6, right: true},
 		{kind: colUser, title: "USER", width: 8},
 		{kind: colState, title: "STATE", width: 5},
-		{kind: colUnit, title: "UNIT", width: 14},
+		{kind: colUnit, title: "UNIT / CONTAINER", width: 20},
 		{kind: colCommand, title: "COMMAND", width: 0, flex: true},
 	}
 }
@@ -387,7 +393,7 @@ func chooseColumns(width int) []colSpec {
 	}
 	optional := []colDescriptor{
 		{colUser, 8},
-		{colUnit, 14},
+		{colUnit, 20},
 		{colSwap, 6},
 	}
 	for _, c := range optional {
@@ -518,14 +524,14 @@ func (a *App) renderList(dst *Surface, x, y, w, h int) {
 			if i > 0 {
 				cx++
 			}
-			text := formatColumnValue(c.kind, row, a.theme)
+			text := a.formatColumnValue(c.kind, row, a.theme)
 			dst.PutText(cx, ry, c.width, alignText(text, c.width, c.right), rowStyle)
 			cx += c.width
 		}
 	}
 }
 
-func formatColumnValue(kind colKind, row tableRow, theme Theme) string {
+func (a *App) formatColumnValue(kind colKind, row tableRow, theme Theme) string {
 	p := row.proc
 	switch kind {
 	case colPID:
@@ -562,20 +568,7 @@ func formatColumnValue(kind colKind, row tableRow, theme Theme) string {
 	case colState:
 		return p.State.String()
 	case colUnit:
-		if p.Unit.State != model.Measured && p.Unit.State != model.Waiting {
-			return CompactAbsentLabel(p.Unit.State, p.Unit.Reason)
-		}
-		if p.Unit.Unit != "" {
-			return p.Unit.Unit
-		}
-		if p.ContainerID != "" {
-			id := p.ContainerID
-			if len(id) > 12 {
-				id = id[:12]
-			}
-			return "container " + id
-		}
-		return "-"
+		return a.formatUnitContainer(p)
 	case colCommand:
 		name := p.Name
 		if name == "" && p.Exe.Value != "" {

@@ -1,0 +1,49 @@
+SIZE 80x24
+ROW 0 TEXT " Process Inspector · debian13 · watch 1s · data 0.3s old · sort cpu% 5/5 sockets"
+ROW 0 STYLES 0:18=fg=cyan bg=default bold 18:11=fg=cyan bg=default 29:11=fg=bright-black bg=default dim 40:16=fg=default bg=default 56:12=fg=bright-black bg=default dim 68:1=fg=default bg=default 69:11=fg=cyan bg=default
+ROW 1 TEXT "[1 Processes] [2 Ports]                                                         "
+ROW 1 STYLES 0:13=fg=bright-black bg=default dim 13:1=fg=default bg=default 14:9=fg=cyan bg=default bold 23:57=fg=default bg=default
+ROW 2 TEXT " Target: port 127.0.0.1:5353/udp                                                "
+ROW 2 STYLES 0:80=fg=cyan bg=default
+ROW 3 TEXT "--------------------------------------------------------------------------------"
+ROW 3 STYLES 0:80=fg=bright-black bg=default
+ROW 4 TEXT "  LOCAL                 PROTO FAM  STATE       OWNE CONTAINER    RATE           "
+ROW 4 STYLES 0:80=fg=cyan bg=default
+ROW 5 TEXT "> 127.0.0.1:5353        udp   udp4 UNCONNECTED 101  Restricted w UDP n/a        "
+ROW 5 STYLES 0:80=fg=bright-white bg=blue bold
+ROW 6 TEXT "  127.0.0.1:8080        tcp   tcp4 LISTEN      101  Restricted w waiting        "
+ROW 6 STYLES 0:80=fg=default bg=default
+ROW 7 TEXT "  127.0.0.1:8080        tcp   tcp4 ESTABLISHED shar Restricted w *2K/1K         "
+ROW 7 STYLES 0:80=fg=cyan bg=default
+ROW 8 TEXT "  [::]:8443             tcp   tcp6 LISTEN      unow -            incomp         "
+ROW 8 STYLES 0:80=fg=default bg=default
+ROW 9 TEXT "  127.0.0.1:9090        tcp   tcp4 LISTEN      shar -            *0B/0B         "
+ROW 9 STYLES 0:80=fg=cyan bg=default
+ROW 10 TEXT "                                                                                "
+ROW 10 STYLES 0:80=fg=default bg=default
+ROW 11 TEXT "                                                                                "
+ROW 11 STYLES 0:80=fg=default bg=default
+ROW 12 TEXT "                                                                                "
+ROW 12 STYLES 0:80=fg=default bg=default
+ROW 13 TEXT "                                                                                "
+ROW 13 STYLES 0:80=fg=default bg=default
+ROW 14 TEXT "                                                                                "
+ROW 14 STYLES 0:80=fg=default bg=default
+ROW 15 TEXT "                                                                                "
+ROW 15 STYLES 0:80=fg=default bg=default
+ROW 16 TEXT "                                                                                "
+ROW 16 STYLES 0:80=fg=default bg=default
+ROW 17 TEXT "                                                                                "
+ROW 17 STYLES 0:80=fg=default bg=default
+ROW 18 TEXT "                                                                                "
+ROW 18 STYLES 0:80=fg=default bg=default
+ROW 19 TEXT "                                                                                "
+ROW 19 STYLES 0:80=fg=default bg=default
+ROW 20 TEXT "                                                                                "
+ROW 20 STYLES 0:80=fg=default bg=default
+ROW 21 TEXT "                                                                                "
+ROW 21 STYLES 0:80=fg=default bg=default
+ROW 22 TEXT "                                                                                "
+ROW 22 STYLES 0:80=fg=default bg=default
+ROW 23 TEXT " 1/2 lens  / search  f filter  Enter detail  ? help  q quit                     "
+ROW 23 STYLES 0:59=fg=bright-black bg=default dim 59:21=fg=default bg=default

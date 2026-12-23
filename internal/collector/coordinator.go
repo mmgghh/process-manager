@@ -13,6 +13,7 @@ var allScopes = []Scope{ScopeList, ScopeDetail, ScopeSockets, ScopeContainer, Sc
 // Options configures a Coordinator.
 type Options struct {
 	Source   Source
+	Network  NetworkSource
 	Clock    Clock
 	Interval time.Duration
 }
@@ -31,6 +32,7 @@ type scopeRun struct {
 // interval after the previous scan completes rather than on a fixed ticker.
 type Coordinator struct {
 	source   Source
+	network  NetworkSource
 	clock    Clock
 	interval time.Duration
 
@@ -50,8 +52,8 @@ type Coordinator struct {
 	pending     map[Scope]bool
 	pendingAuto map[Scope]bool
 
-	timerCancel chan struct{}
-	timerEpoch  uint64
+	timerCancel map[Scope]chan struct{}
+	timerEpoch  map[Scope]uint64
 	closeOnce   sync.Once
 }
 
@@ -69,6 +71,7 @@ func NewCoordinator(opts Options) *Coordinator {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Coordinator{
 		source:      opts.Source,
+		network:     opts.Network,
 		clock:       clock,
 		interval:    interval,
 		ctx:         ctx,
@@ -80,9 +83,15 @@ func NewCoordinator(opts Options) *Coordinator {
 		running:     make(map[Scope]*scopeRun),
 		pending:     make(map[Scope]bool),
 		pendingAuto: make(map[Scope]bool),
+		timerCancel: make(map[Scope]chan struct{}),
+		timerEpoch:  make(map[Scope]uint64),
 	}
 	for _, scope := range allScopes {
 		c.gens[scope] = 1
+	}
+	if c.network != nil {
+		c.startLocked(ScopeContainer, false)
+		c.startLocked(ScopeSockets, false)
 	}
 	if c.source != nil {
 		c.Refresh(ScopeList)
@@ -124,9 +133,15 @@ func (c *Coordinator) SetView(view ViewID) {
 			run.cancel()
 		}
 	}
-	c.stopListTimerLocked()
+	c.stopAllTimersLocked()
 	if view == ViewProcesses && !c.paused {
 		c.startLocked(ScopeList, false)
+	}
+	if view == ViewPorts && c.network != nil && !c.paused {
+		c.startLocked(ScopeSockets, false)
+	}
+	if c.network != nil && !c.paused {
+		c.startLocked(ScopeContainer, false)
 	}
 }
 
@@ -157,15 +172,23 @@ func (c *Coordinator) SetPaused(paused bool) {
 	}
 	c.paused = paused
 	if paused {
-		c.stopListTimerLocked()
-		c.pending[ScopeList] = false
-		c.pendingAuto[ScopeList] = false
-		if run := c.running[ScopeList]; run != nil && run.auto {
-			run.cancel()
+		c.stopAllTimersLocked()
+		for _, scope := range []Scope{ScopeList, ScopeSockets, ScopeContainer} {
+			c.pending[scope] = false
+			c.pendingAuto[scope] = false
+			if run := c.running[scope]; run != nil && run.auto {
+				run.cancel()
+			}
 		}
 		return
 	}
-	c.startLocked(ScopeList, false)
+	if c.view == ViewProcesses {
+		c.startLocked(ScopeList, false)
+	}
+	if c.network != nil {
+		c.startLocked(ScopeSockets, false)
+		c.startLocked(ScopeContainer, false)
+	}
 }
 
 // Refresh requests an immediate refresh of a scope. If that scope already has
@@ -187,7 +210,10 @@ func (c *Coordinator) startLocked(scope Scope, auto bool) {
 		if auto && c.paused {
 			return
 		}
-		c.stopListTimerLocked()
+		c.stopTimerLocked(ScopeList)
+	}
+	if (scope == ScopeSockets || scope == ScopeContainer) && auto && c.paused {
+		return
 	}
 	if scope == ScopeDetail {
 		if c.target.IsZero() {
@@ -239,9 +265,27 @@ func (c *Coordinator) runScope(scope Scope, run *scopeRun) {
 	if scope == ScopeList && run.auto && c.paused {
 		valid = false
 	}
-	if scope == ScopeList && c.view == ViewProcesses && !c.paused && !c.pending[scope] {
-		// Schedule the next automatic refresh relative to completion.
-		c.armListTimerLocked()
+	if scope == ScopeSockets && run.auto && c.paused {
+		valid = false
+	}
+	if scope == ScopeContainer && run.auto && c.paused {
+		valid = false
+	}
+	if !c.paused && !c.pending[scope] {
+		switch scope {
+		case ScopeList:
+			if c.view == ViewProcesses {
+				c.armTimerLocked(ScopeList)
+			}
+		case ScopeSockets:
+			if c.network != nil {
+				c.armTimerLocked(ScopeSockets)
+			}
+		case ScopeContainer:
+			if c.network != nil {
+				c.armTimerLocked(ScopeContainer)
+			}
+		}
 	}
 	c.mu.Unlock()
 
@@ -304,49 +348,103 @@ func (c *Coordinator) collect(scope Scope, run *scopeRun) Update {
 		upd.Detail = &detail
 		upd.Threads = &threads
 		upd.ObservedAt = now
+	case ScopeSockets:
+		if c.network != nil {
+			socketsSnap, owners, rates := c.network.Sockets(run.ctx)
+			if socketsSnap.ObservedAt.IsZero() {
+				socketsSnap.ObservedAt = now
+			}
+			upd.ObservedAt = socketsSnap.ObservedAt
+			upd.Sockets = &socketsSnap
+			upd.Owners = owners
+			upd.Rates = &rates
+		}
+	case ScopeContainer:
+		if c.network != nil {
+			containersSnap, statuses := c.network.Containers(run.ctx)
+			if containersSnap.ObservedAt.IsZero() {
+				containersSnap.ObservedAt = now
+			}
+			upd.ObservedAt = containersSnap.ObservedAt
+			upd.Containers = &containersSnap
+			upd.DockerStatuses = statuses
+		}
 	default:
-		// Sockets, container, and capture scopes are populated in later phases;
-		// the coordinator still tags and bounds them.
+		// Capture scope is populated in a later phase; the coordinator still
+		// tags and bounds it.
+	}
+	if scope == ScopeDetail {
+		if envSource, ok := c.source.(ProxyEnvSource); ok && run.ctx.Err() == nil {
+			env := envSource.ProxyEnv(run.ctx, run.target)
+			upd.ProxyEnv = &env
+		}
 	}
 	return upd
 }
 
-func (c *Coordinator) stopListTimerLocked() {
-	c.timerEpoch++
-	if c.timerCancel != nil {
-		close(c.timerCancel)
-		c.timerCancel = nil
+func (c *Coordinator) stopTimerLocked(scope Scope) {
+	c.timerEpoch[scope]++
+	if ch := c.timerCancel[scope]; ch != nil {
+		close(ch)
+		delete(c.timerCancel, scope)
 	}
 }
 
-func (c *Coordinator) armListTimerLocked() {
-	c.stopListTimerLocked()
-	if c.closed || c.paused || c.view != ViewProcesses || c.interval <= 0 {
+func (c *Coordinator) stopAllTimersLocked() {
+	for scope := range c.timerCancel {
+		c.stopTimerLocked(scope)
+	}
+	for _, scope := range []Scope{ScopeList, ScopeSockets, ScopeContainer} {
+		c.timerEpoch[scope]++
+	}
+}
+
+func (c *Coordinator) armTimerLocked(scope Scope) {
+	c.stopTimerLocked(scope)
+	if c.closed || c.paused || c.interval <= 0 {
 		return
 	}
-	epoch := c.timerEpoch
+	switch scope {
+	case ScopeList:
+		if c.view != ViewProcesses {
+			return
+		}
+	case ScopeSockets, ScopeContainer:
+		if c.network == nil {
+			return
+		}
+	default:
+		return
+	}
+	epoch := c.timerEpoch[scope]
 	cancel := make(chan struct{})
-	c.timerCancel = cancel
+	c.timerCancel[scope] = cancel
 	timer := c.clock.NewTimer(c.interval)
 	go func() {
 		defer timer.Stop()
 		select {
 		case <-timer.C():
-			c.onAutoListTimer(epoch)
+			c.onAutoTimer(scope, epoch)
 		case <-cancel:
 		case <-c.done:
 		}
 	}()
 }
 
-func (c *Coordinator) onAutoListTimer(epoch uint64) {
+func (c *Coordinator) onAutoTimer(scope Scope, epoch uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.paused || epoch != c.timerEpoch || c.view != ViewProcesses {
+	if c.closed || c.paused || epoch != c.timerEpoch[scope] {
 		return
 	}
-	c.timerCancel = nil
-	c.startLocked(ScopeList, true)
+	if scope == ScopeList && c.view != ViewProcesses {
+		return
+	}
+	if (scope == ScopeSockets || scope == ScopeContainer) && c.network == nil {
+		return
+	}
+	delete(c.timerCancel, scope)
+	c.startLocked(scope, true)
 }
 
 // Close cancels in-flight work, stops timers, and prevents new refreshes.
@@ -354,7 +452,7 @@ func (c *Coordinator) Close() {
 	c.closeOnce.Do(func() {
 		c.mu.Lock()
 		c.closed = true
-		c.stopListTimerLocked()
+		c.stopAllTimersLocked()
 		for _, run := range c.running {
 			run.cancel()
 		}

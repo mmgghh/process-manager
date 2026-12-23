@@ -1,0 +1,4 @@
+[
+  {"Id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","Names":["/nginx-web"],"Image":"nginx:latest","State":"running","Labels":{},"HostConfig":{"NetworkMode":"bridge"}},
+  {"Id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","Names":["/bad"],"Image":"busybox","State":"running","Labels":{},"HostConfig":{"NetworkMode":"bridge"}}
+]

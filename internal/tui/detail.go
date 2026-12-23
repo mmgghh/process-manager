@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/mmgghh/process-manager/internal/model"
@@ -21,6 +22,9 @@ func (a *App) renderDetails(dst *Surface, x, y, w, h int) {
 		return
 	}
 	title := fmt.Sprintf(" Details · %d %s", proc.ID.PID, displayProcName(proc))
+	if c := a.containerLabelForProcess(proc); c != "" {
+		title += " · " + c
+	}
 	segs := []segment{{title, a.theme.Accent}}
 	if proc.Unit.State == model.Measured && proc.Unit.Unit != "" {
 		segs = append(segs, segment{" · " + proc.Unit.Unit, a.theme.Label})
@@ -29,34 +33,66 @@ func (a *App) renderDetails(dst *Surface, x, y, w, h int) {
 	if h <= 1 {
 		return
 	}
-	overviewStyle := a.theme.Muted
-	threadsStyle := a.theme.Muted
-	if a.detailTab == detailTabOverview {
-		overviewStyle = a.theme.Accent
-		if a.focus == focusDetail {
-			overviewStyle = a.theme.Selected
+	tabs := []string{"Overview", "Threads", "Sockets", "Docker", "Proxy"}
+	cx := x
+	for i, name := range tabs {
+		if i > 0 {
+			n := processSegmentInto(dst, cx, y+1, w-(cx-x), []segment{{" ", a.theme.Text}})
+			cx += n
+			if cx-x >= w {
+				break
+			}
 		}
-	} else {
-		threadsStyle = a.theme.Accent
-		if a.focus == focusDetail {
-			threadsStyle = a.theme.Selected
+		style := a.theme.Muted
+		label := name
+		if i == a.detailTab {
+			style = a.theme.Accent
+			if a.focus == focusDetail {
+				style = a.theme.Selected
+			}
+			label = "[" + name + "]"
+		}
+		n := processSegmentInto(dst, cx, y+1, w-(cx-x), []segment{{label, style}})
+		cx += n
+		if cx-x >= w {
+			break
 		}
 	}
-	putSegments(dst, x, y+1, w, []segment{
-		{"[Overview]", overviewStyle},
-		{"  ", a.theme.Text},
-		{"[Threads]", threadsStyle},
-	})
 	if h <= 2 {
 		return
 	}
 	contentY := y + 2
 	contentH := h - 2
-	if a.detailTab == detailTabThreads {
+	switch a.detailTab {
+	case detailTabThreads:
 		a.renderThreadsTab(dst, x, contentY, w, contentH, proc)
-		return
+	case detailTabSockets:
+		a.clampDetailSocketIndex()
+		// Rebuild the process socket rows after clamping so render includes
+		// selection and shared owner labels deterministically.
+		a.renderSocketsTab(dst, x, contentY, w, contentH, proc)
+	case detailTabDocker:
+		a.renderDockerTab(dst, x, contentY, w, contentH, proc)
+	case detailTabProxy:
+		a.renderProxyTab(dst, x, contentY, w, contentH, proc)
+	default:
+		a.renderOverviewTab(dst, x, contentY, w, contentH, proc)
 	}
-	a.renderOverviewTab(dst, x, contentY, w, contentH, proc)
+}
+
+func processSegmentInto(s *Surface, x, y, limit int, segs []segment) int {
+	if limit <= 0 {
+		return 0
+	}
+	used := 0
+	for _, seg := range segs {
+		if seg.text == "" || used >= limit {
+			continue
+		}
+		n := s.PutText(x+used, y, limit-used, seg.text, seg.style)
+		used += n
+	}
+	return used
 }
 
 func (a *App) selectedProcess() (model.Process, bool) {
@@ -128,8 +164,11 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 	}
 	if a.detailLoaded && a.detailID == a.selected && a.detail.State != model.Measured {
 		label := AbsentLabel(a.detail.State, a.detail.Reason)
+		if open := strings.Index(label, " ("); open > 0 && strings.HasSuffix(label, ")") {
+			label = label[:open] + ": " + label[open+2:len(label)-1]
+		}
 		if label != "" {
-			stateText += " · details " + label
+			stateText += " · " + label
 		}
 	}
 	stateStyle := theme.Text
@@ -246,7 +285,26 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 	}
 	draw(unitText, theme.Text, 2)
 
-	if proc.ContainerPID > 0 || proc.ContainerID != "" {
+	if matched, ok := a.containerForProcess(proc); ok {
+		hostPID := matched.HostPID
+		if hostPID == 0 {
+			hostPID = proc.ID.PID
+		}
+		containerPID := proc.ContainerPID
+		if containerPID == 0 {
+			containerPID = matched.ContainerPID
+		}
+		line := fmt.Sprintf(" Container %s (%s) · host PID %d", matched.Name, shortContainerID(matched.ID), hostPID)
+		if containerPID > 0 {
+			line += fmt.Sprintf(" · container PID %d", containerPID)
+		} else {
+			line += " · container PID unavailable"
+		}
+		if !containerIsRunning(matched) {
+			line += " · stopped"
+		}
+		draw(line, theme.Label, 2)
+	} else if proc.ContainerPID > 0 || proc.ContainerID != "" {
 		container := fmt.Sprintf(" Container host PID %d", proc.ID.PID)
 		if proc.ContainerPID > 0 {
 			container += fmt.Sprintf(" · container PID %d", proc.ContainerPID)
@@ -464,5 +522,150 @@ func (a *App) renderThreadsTab(dst *Surface, x, y, w, h int, proc model.Process)
 			{" " + name, a.theme.Text},
 			{" " + cpu, a.theme.Text},
 		})
+	}
+}
+
+func (a *App) renderDockerTab(dst *Surface, x, y, w, h int, proc model.Process) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	theme := a.theme
+	line := 0
+	draw := func(text string, style Style, maxLines int) {
+		if line >= h {
+			return
+		}
+		remaining := h - line
+		if maxLines > remaining {
+			maxLines = remaining
+		}
+		used := drawWrapped(dst, x, y+line, w, maxLines, text, style)
+		if used < 1 {
+			used = 1
+		}
+		line += used
+	}
+	if !a.haveContainers {
+		draw("Docker: loading...", theme.Muted, 1)
+		for _, status := range a.dockerStatuses {
+			if status.State != model.Measured {
+				draw(fmt.Sprintf("Engine %s: %s", status.Engine.SocketPath, restrictedStateLabel(status.State, status.Reason)), theme.Warning, 2)
+			}
+		}
+		return
+	}
+	snap := a.containers
+	switch snap.State {
+	case model.Denied, model.Unavailable:
+		label := restrictedStateLabel(snap.State, snap.Reason)
+		if label == "" {
+			label = "Unavailable"
+		}
+		draw("Docker "+label, theme.Warning, 3)
+		for _, status := range a.dockerStatuses {
+			if status.State != model.Measured {
+				draw(fmt.Sprintf("Engine %s: %s", status.Engine.SocketPath, restrictedStateLabel(status.State, status.Reason)), theme.Warning, 2)
+			} else if status.Version != "" {
+				draw(fmt.Sprintf("Engine %s: version %s · API %s", status.Engine.SocketPath, status.Version, status.APIVersion), theme.Muted, 1)
+			}
+		}
+		draw("Processes, Sockets, and Ports remain usable without Docker.", theme.Muted, 2)
+		return
+	case model.Stale, model.Incomplete:
+		word := "Stale"
+		if snap.State == model.Incomplete {
+			word = "Incomplete"
+		}
+		draw("Docker "+word, theme.Warning, 1)
+		if snap.Reason != "" {
+			draw("Reason: "+snap.Reason, theme.Warning, 3)
+		}
+	}
+	engine := snap.Engine
+	if engine.SocketPath != "" || engine.Mode != "" {
+		draw(fmt.Sprintf("Engine %s · mode %s", engine.SocketPath, engine.Mode), theme.Label, 2)
+	}
+	for _, status := range a.dockerStatuses {
+		if status.Version != "" {
+			draw(fmt.Sprintf("Engine version %s · API %s", status.Version, status.APIVersion), theme.Muted, 1)
+			break
+		}
+	}
+	container, matched := a.containerForProcess(proc)
+	if !matched {
+		if proc.ContainerID != "" {
+			draw(fmt.Sprintf("Container %s not present in the current Docker snapshot", shortContainerID(proc.ContainerID)), theme.Warning, 2)
+		} else {
+			draw("No Docker container matched by container ID or host PID (names are not used).", theme.Muted, 2)
+		}
+		draw("Press C to choose a container.", theme.Muted, 1)
+		return
+	}
+	name := container.Name
+	if name == "" {
+		name = shortContainerID(container.ID)
+	}
+	stateLine := fmt.Sprintf("Container %s (%s) · state %s", name, shortContainerID(container.ID), container.State)
+	if !containerIsRunning(container) {
+		stateLine += " (stopped)"
+	}
+	draw(stateLine, theme.Accent, 2)
+	draw(fmt.Sprintf("Image %s · network mode %s", container.Image, container.NetworkMode), theme.Text, 2)
+	how := "Docker inspect"
+	if container.HostPID > 0 {
+		draw(fmt.Sprintf("Host PID %d (%s)", container.HostPID, how), theme.Text, 1)
+	} else {
+		draw("Host PID unavailable (Docker inspect)", theme.Warning, 1)
+	}
+	containerPID := proc.ContainerPID
+	if containerPID == 0 {
+		containerPID = container.ContainerPID
+	}
+	if containerPID > 0 {
+		matchedNote := "NSpid/namespace reconciliation"
+		if container.ContainerPID > 0 && container.ContainerPID == containerPID && proc.ContainerPID == 0 {
+			matchedNote = "container metadata"
+		}
+		draw(fmt.Sprintf("Container PID %d (%s)", containerPID, matchedNote), theme.Text, 1)
+	} else {
+		draw("Container PID unavailable (no NSpid/namespace reconciliation)", theme.Warning, 1)
+	}
+	draw(fmt.Sprintf("Started %s · restarts %d", container.StartedAt.UTC().Format("2006-01-02 15:04"), container.RestartCount), theme.Text, 1)
+	if container.SandboxKey != "" {
+		draw("Sandbox "+container.SandboxKey, theme.Muted, 2)
+	}
+	if strings.EqualFold(container.NetworkMode, "host") && snap.Engine.Mode == model.DockerModeRootless {
+		draw("Host network: Restricted — rootless host network namespace not visible on host", theme.Warning, 4)
+	}
+	if len(container.Labels) > 0 {
+		keys := make([]string, 0, len(container.Labels))
+		for k := range container.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		draw("Labels:", theme.Label, 1)
+		for _, k := range keys {
+			draw("  "+k+"="+container.Labels[k], theme.Text, 2)
+		}
+	}
+	if len(container.Ports) == 0 {
+		draw("Port mappings: none", theme.Muted, 1)
+	} else {
+		draw("Port mappings:", theme.Label, 1)
+		for _, p := range container.Ports {
+			if p.HostPort == 0 {
+				draw(fmt.Sprintf("  container %d/%s -> routed (no fixed host port)", p.ContainerPort, p.Transport), theme.Text, 1)
+				continue
+			}
+			host := p.HostIP.String()
+			if !p.HostIP.IsValid() {
+				host = "0.0.0.0"
+			}
+			lineText := fmt.Sprintf("  %s:%d -> %d/%s", host, p.HostPort, p.ContainerPort, p.Transport)
+			if snap.Engine.Mode == model.DockerModeRootless {
+				lineText += " · rootless forwarder — Restricted: backend process restricted; helper not installed"
+			}
+			draw(lineText, theme.Text, 2)
+		}
 	}
 }

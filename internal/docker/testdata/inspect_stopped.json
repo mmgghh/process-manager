@@ -1,0 +1,9 @@
+{
+  "Id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "Name":"/stopped",
+  "Image":"sha256:stop",
+  "State":{"Status":"exited","Running":false,"Pid":0,"StartedAt":"2026-12-22T03:04:05Z"},
+  "Config":{"Image":"busybox","Labels":{}},
+  "HostConfig":{"NetworkMode":"bridge"},
+  "NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8081"}]}}
+}
