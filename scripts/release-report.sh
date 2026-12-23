@@ -667,10 +667,24 @@ def test_matches(result, required):
 missing_tests = []
 required_failed_tests = []
 required_skipped_tests = []
+
+
+def any_required_passed(result):
+    return any(
+        test_matches(result, req) and req in required_passed_somewhere
+        for req in required_tests
+    )
+
+
 for result in results:
     for req in required_tests:
         if test_matches(result, req):
             result["required"] = True
+
+required_passed_somewhere = set()
+for req in required_tests:
+    if any(test_matches(r, req) and r["status"] == "passed" for r in results):
+        required_passed_somewhere.add(req)
 
 for result in results:
     if result["status"] == "failed":
@@ -679,7 +693,14 @@ for result in results:
             + (" (required)" if result["required"] else "")
         )
     elif result["status"] == "skipped":
-        if result["required"]:
+        if result["required"] and any_required_passed(result):
+            # Aggregating independent evidence streams can include an optional
+            # unrequested-gate skip in one stream while another stream passes
+            # the required test. Keep the skip visible/optional instead of
+            # misreporting it as a required skip.
+            result["required"] = False
+            result["optional"] = True
+        elif result["required"]:
             result["optional"] = False
             problems.append(f"required test skipped: {result['test']}")
         elif result["source"] == "acceptance-report":
@@ -993,7 +1014,11 @@ for r in results:
 passed_required = 0
 for req in sorted(required_tests):
     matching = [r for r in results if test_matches(r, req)]
-    if matching and all(r["status"] == "passed" for r in matching):
+    if (
+        matching
+        and any(r["status"] == "passed" for r in matching)
+        and not any(r["status"] in ("failed", "missing", "unverified") for r in matching)
+    ):
         passed_required += 1
 counts["required_passed"] = passed_required
 

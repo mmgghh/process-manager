@@ -366,7 +366,7 @@ cleanup_resources() {
     done < "$tracking_file"
   fi
 
-  if ! final_ids="$(run_docker ps -aq --filter "label=$acceptance_label=$run_id" 2>/dev/null)"; then
+  if ! final_ids="$(run_docker ps -aq --no-trunc --filter "label=$acceptance_label=$run_id" 2>/dev/null)"; then
     cleanup_ok=0
     detail+="leftover container query failed; "
     final_ids=""
@@ -394,7 +394,7 @@ cleanup_resources() {
     done <<< "$final_ids"
   fi
 
-  if ! final_ids="$(run_docker ps -aq --filter "label=$acceptance_label=$run_id" 2>/dev/null)"; then
+  if ! final_ids="$(run_docker ps -aq --no-trunc --filter "label=$acceptance_label=$run_id" 2>/dev/null)"; then
     cleanup_ok=0
     detail+="final leftover container query failed; "
     final_ids=""

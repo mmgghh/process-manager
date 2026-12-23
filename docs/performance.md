@@ -1,9 +1,11 @@
 # Performance and Hardening Evidence
 
-This is the final Phase 7 (Task 20) evidence record. It separates deterministic
-fixture/synthetic measurements from opt-in live-host, live-capture/helper, and
-real-workload stress results; synthetic data is never presented as real-host
-stress.
+This is the final Phase 7 (Tasks 20 and 22) evidence record. It separates
+deterministic fixture/synthetic measurements from opt-in live-host,
+live-capture/helper, and real-workload stress results; synthetic data is never
+presented as real-host stress. Task 20 recorded the primary measurements; the
+Task 22 release-candidate audit reran the gates on the final code/artifacts and
+added an isolated standard-Docker live result; both are recorded below.
 
 ## Machine and toolchain
 
@@ -11,9 +13,12 @@ stress.
   `6.12.121+deb13-amd64` (2026-12-06), x86_64
 - CPU: Intel(R) Core(TM) i7-6500U CPU @ 2.50GHz, 4 logical CPUs (2 cores × 2 threads)
 - Memory: 15 GiB RAM, no swap
-- Go: `go1.26.0 linux/amd64` for all default/race/fuzz/benchmark/acceptance
-  commands (`GOTOOLCHAIN=go1.26.0`). `govulncheck` was also run with
-  `go1.26.12`; see [Vulnerability scan](#vulnerability-scan).
+- Go: `go1.26.0 linux/amd64` for Task 20 default/race/fuzz/benchmark/acceptance
+  commands (`GOTOOLCHAIN=go1.26.0`); Task 22 re-verified the full gate set with
+  both the minimum Go 1.26.0 and the patched Go 1.26.12 toolchain and built the
+  final 1.0.0 release artifacts with Go 1.26.12 while keeping `go 1.26.0` as the
+  `go.mod` minimum. `govulncheck` was run with `go1.26.12`; see
+  [Vulnerability scan](#vulnerability-scan).
 - UI library: `github.com/gdamore/tcell/v3 v3.6.0`
 - Backend/tools: `/usr/bin/bpftrace` `bpftrace v0.23.2` (Debian `0.23.2-1`),
   rootless Docker `29.10.1` at `/run/user/1000/docker.sock`, `ps`/`ss` host
@@ -281,10 +286,20 @@ PATH="/tmp/opencode/bin:$PATH" GOTOOLCHAIN=go1.26.12 govulncheck ./...
 
 ## Unverified combinations and limits
 
-- Standard Docker live mode was not executed on this Debian 13 host (only
-  rootless Docker 29.10.1 is available); standard-Docker live CI and its
-  loopback published-port capture attribution remain Phase 7 Task 21 live
-  matrix items and must be reported as unverified until run there.
+- Task 22 verified standard Docker 29.10.1 locally on Debian 13 using an
+  isolated temporary rootful daemon (`--data-root`/`--exec-root`/`--pidfile`
+  under `/tmp`, private Unix socket, `--iptables=false --ip6tables=false
+  --ip-forward=false --ip-masq=false`, loopback userland-proxy publishing,
+  image loaded from the existing local image). Mode assertion
+  (`SecurityOptions` standard), loopback TCP/UDP workload, mapping/PID
+  translation, container cleanup, and host-state comparison passed; the daemon,
+  temp data, bridge, and image copy were removed. GitHub-hosted Ubuntu standard
+  Docker CI and the optional exact Debian 13 + standard Docker self-hosted job
+  remain unverified until triggered remotely. Unprivileged standard Docker
+  container netns inode access is unavailable on this host (explicit `0`), so
+  container-scope approval/capture is not usable for standard rootful Docker
+  without readable container netns permissions; rootless container scope is
+  verified.
 - Real interactive `sudo -v` password prompt could not be automated
   non-interactively; the exact launcher argv/environment/suspend-resume flow is
   covered by unit tests and the live helper run exercised real
@@ -297,6 +312,47 @@ PATH="/tmp/opencode/bin:$PATH" GOTOOLCHAIN=go1.26.12 govulncheck ./...
   above; other hardware, kernels, or Docker versions were not measured.
 - Known capture backend limits (documented in ADR 0001/README): large
   `bpftrace` startup/teardown (~1.1–1.3 s), ~135–145 MiB backend RSS, lossy
-  perf ring under micro-syscall bursts (drops surfaced), IPv6 flows are
+  perf ring under micro-syscall bursts (drops surfaced), IPv6 TCP/UDP flows are
   validated live through process scope in the product script, and
-  zero-copy/kernel-TLS/io_uring paths are not separately probed.
+  zero-copy/kernel-TLS/io_uring paths are not separately probed. Container IPv6
+  and standard Docker container-scope capture were not live-verified.
+
+## Task 22 release-candidate rerun
+
+On 2026-12-23, from a clean working-tree copy (tracked files only, excluding
+`dist/`, `vendor/`, `docs/local_docs/`, and the pre-existing `AGENTS.md`
+modification), the release-candidate gates were rerun with Go 1.26.0 and
+Go 1.26.12:
+
+- Default suite (`go test -count=1 ./...`), race suite (`go test -race
+  -count=1 ./...`), vet, gofmt, licenses/docs/shellcheck checks, offline
+  vendored build, build contract, package smoke, and per-user installer tests
+  all passed.
+- `govulncheck ./...` with Go 1.26.12: exit 0, `No vulnerabilities found.`
+- All 7 fuzz targets passed 3 s each in the final clean-copy run:
+  `FuzzProcStat` 179,580 execs; `FuzzProcCmdline` 197,038;
+  `FuzzNetlinkParse` 85,343; `FuzzRedactURL` 192,872; `FuzzEnvelope` 116,400;
+  `FuzzCaptureParser` 50,813; `FuzzSanitizeDisplay` 35,994.
+- Fixture performance rerun: 5,000-row navigation test PASS; benchmarks
+  `BenchmarkProcessListRender5000` 352,122 ns/op (15,961 B, 1,162 allocs),
+  `BenchmarkSearch5000` 2,727,061 ns/op (4,725,984 B, 5,005 allocs),
+  `BenchmarkThreadList5000` 170,297 ns/op (6,616 B, 522 allocs); synthetic
+  5,000-row RSS `VmRSS=VmHWM=32,508 KiB`; PTY cold-start header 10.2 ms and
+  first meaningful frame 176.2 ms.
+- Final 1.0.0 `.deb` pair and per-user tarball were reproducible with
+  `SOURCE_DATE_EPOCH=1797984000` and Go 1.26.12 (repeated builds byte-identical),
+  and the exact artifacts passed install/PTY/remove/purge and tarball
+  checksum/install/PTY/uninstall checks. Final `release-report.md`/`.json`
+  recorded 59/59 required tests passed, 0 failed, 55 commands passed, 31
+  optional skips listed (no unexpected/required skips), 5 environment cells
+  passed, and exited 1 solely because the two remote CI cells
+  (`ubuntu-fixture`, `ubuntu-standard-docker`) were not triggered locally.
+- Live gates passed: host oracle, rootless Docker, isolated standard Docker
+  (mode asserted, workload, cleanup), real helper, live capture (process IPv4 +
+  IPv6, remote filters, local-port, container, rootless published port,
+  lifecycle/disconnect, denied/drops), and stress. No required skip or leaked
+  container/helper/bpftrace process remained.
+- Post-gate cleanup left no helper package, no `/etc/sudoers.d/process-manager`
+  or temporary acceptance drop-in, no residual container/process/temp script,
+  no `vendor/`, and no tracked `dist/` or `docs/local_docs/`. The pre-existing
+  host `/etc/sudoers.d/99-passwordless` was untouched.

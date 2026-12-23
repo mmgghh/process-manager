@@ -212,7 +212,13 @@ Docker. Terminal title, notification, and clipboard channels are not used.
   (as in the tested Debian 13 configuration; engine versions/modes differ), so
   those mappings are labeled restricted/not visible; published rootless ports
   may be owned by a rootless port forwarder, so backend attribution is
-  restricted unless container scope is approved. Shared sockets
+  restricted unless container scope is approved. With standard rootful Docker,
+  container init processes are root-owned and an unprivileged TUI user normally
+  cannot stat `/proc/<hostpid>/ns/net` (Linux ptrace access check), so
+  `NetNSInode` remains explicitly unavailable (`0`) and container-scope
+  approval/capture is rejected as incomplete unless site permissions allow
+  reading it; mappings, host/container PID translation, cgroup ID, and host
+  socket bindings remain available. Shared sockets
   aggregate counters across owners; unowned sockets remain unattributed;
   short-lived flows can be missed between 1-second samples; capture is lossy
   under floods with drops labeled; some zero-copy socket paths are not
@@ -221,6 +227,11 @@ Docker. Terminal title, notification, and clipboard channels are not used.
 - **Coverage and verification status.** Default tests are unprivileged and
   deterministic. Live Docker, real-helper, capture, IPv6, stress, and standard
   Docker/debian combinations are explicit Phase 7 opt-in gates; until recorded
-  in the release report those combinations are unverified. Report residual
-  risks and unverified combinations honestly rather than treating skips as
-  passing evidence.
+  in the release report those combinations are unverified. The 1.0.0
+  release-candidate audit verified Debian 13 rootless Docker, an isolated
+  temporary standard Docker 29.10.1 engine, real helper, live capture
+  (including IPv6 process scope), stress, and packaging locally; GitHub-hosted
+  CI jobs and remote CI cells remained unverified because this audit did not
+  push branches or trigger remote workflows. Report residual risks and
+  unverified combinations honestly rather than treating skips as passing
+  evidence.

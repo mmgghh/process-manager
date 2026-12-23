@@ -927,14 +927,21 @@ func dockerCLI(socketPath string, timeout time.Duration, args ...string) ([]byte
 		"LANG=C",
 		"DOCKER_HOST=unix://" + socketPath,
 	}
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return out.Bytes(), fmt.Errorf("docker %s timed out after %s", strings.Join(args, " "), timeout)
+		return append(append([]byte(nil), stdout.Bytes()...), stderr.Bytes()...), fmt.Errorf("docker %s timed out after %s", strings.Join(args, " "), timeout)
 	}
-	return out.Bytes(), err
+	if err != nil {
+		// Include stderr diagnostics on failure, but keep stdout clean on
+		// success so daemon warnings never corrupt parsed IDs/labels.
+		out := append([]byte(nil), stdout.Bytes()...)
+		out = append(out, stderr.Bytes()...)
+		return out, err
+	}
+	return stdout.Bytes(), nil
 }
 
 type containerCleanupEntry struct {

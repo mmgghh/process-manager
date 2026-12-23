@@ -4,6 +4,12 @@ A fast, read-only terminal inspector for local processes, TCP/UDP sockets,
 Docker port mappings, and proxy indicators on one Debian 13 (trixie) host.
 Use it from a local terminal or an SSH session.
 
+**Release status:** v1.0.0. The final release notes are in
+[docs/release-notes-1.0.0.md](docs/release-notes-1.0.0.md); the release report
+records every locally verified gate, skipped optional live test, and unverified
+environment combination (including remote CI runs and the exact Debian 13 +
+standard Docker runner cell).
+
 ## What it does and does not do
 
 **It does:**
@@ -300,9 +306,18 @@ is labeled unavailable).
 - **Standard Docker:** bridge-published host ports are joined to containers by
   transport/port/host-address compatibility and labeled `observed`; host-network
   containers share the host network namespace, so host socket enumeration is the
-  source and is labeled `host network`. Standard Docker on Debian 13 is a
-  Phase 7 live CI gate and remains unverified until recorded in the release
-  report.
+  source and is labeled `host network`. The 1.0.0 release-candidate audit
+  verified an isolated standard Docker 29.10.1 engine locally on Debian 13
+  (mode assertion, loopback TCP/UDP workload, mapping/PID translation, and
+  container cleanup all passed); GitHub-hosted Ubuntu standard Docker CI remains
+  an external CI cell recorded in the release report. With standard rootful
+  Docker, an ordinary unprivileged user normally cannot stat a root-owned
+  container's `/proc/<pid>/ns/net` (ptrace access check), so the container
+  network-namespace inode is explicitly unavailable and container-scope
+  approval/capture reports an incomplete container scope unless site
+  permissions allow reading it; host/container PID translation, cgroup ID,
+  mappings, and bindings remain available. Rootless Docker exposes the netns
+  inode to its owner and supports approved container scope.
 - **Rootless Docker:** host networking can use the RootlessKit namespace rather
   than the host network namespace (as in the tested Debian 13 rootless
   configuration; Docker versions/modes differ), so host socket enumeration will
@@ -466,8 +481,10 @@ emitted):
 - Other zero-copy paths (sendfile/sendpage variants, kernel TLS, io_uring socket
   paths) are not separately probed; kernel/bpftrace version changes require
   retesting the BTF/smoke gate. IPv6 TCP/UDP probes are included in the product
-  script (the IPv4 live spike passed); live IPv6 validation remains an explicit
-  Phase 7 opt-in gate.
+  script; live IPv6 process-scope capture passed the 1.0.0 release-candidate
+  gate, while container IPv6 capture and standard Docker container-scope
+  capture were not live-verified (standard Docker container scope is also
+  limited by unprivileged netns access above).
 
 ### Coverage, drops, and failure labeling
 
@@ -601,15 +618,19 @@ result. Reasons and checks:
 The helper caches the probe for its lifetime and rechecks cheap conditions on
 each start; start a new session/retry after changing the backend. If capture is
 unavailable, normal browsing/lenses remain usable; there is no synthetic empty
-success. Live IPv6 capture and standard Docker capture combinations remain
-Phase 7 opt-in gates; check the release report before relying on an unverified
-combination.
+success. Live IPv6 process-scope capture passed on the 1.0.0 release-candidate
+host; container IPv6 capture and standard Docker container-scope capture remain
+unverified combinations (and standard Docker container scope additionally
+requires readable container netns access as noted above). Check the release
+report before relying on an unverified combination.
 
 ## Building and testing
 
 Default commands run as an ordinary user with no sudo, Docker, network fetches,
 or root-only setup. Go 1.26.0+ is required; `GOTOOLCHAIN=go1.26.0` selects the
-supported toolchain in this workspace.
+minimum supported toolchain in this workspace, while release builds/CI use the
+patched Go 1.26.12 toolchain for `govulncheck` coverage (the `go.mod` minimum
+remains 1.26.0).
 
 ```sh
 make build
@@ -705,10 +726,14 @@ Debian 13 self-hosted runners, controlled-sudo helper job, optional Debian 13 +
 standard Docker job gated on `vars.ENABLE_DEBIAN13_STANDARD_DOCKER`), and
 `.github/workflows/package.yml`. `go.mod` keeps Go 1.26.0 as the minimum;
 release/CI toolchains should use patched Go 1.26.12+ so `govulncheck` covers
-standard-library fixes. Standard Docker, hosted CI, and remote Debian 13 live
-jobs are unverified until those workflows run and upload their release-report
-artifacts; unverified cells are listed in the report instead of passing
-implicitly.
+standard-library fixes. Local Debian 13 fixture, package, rootless Docker,
+standard Docker (isolated temporary rootful engine), real-helper, capture, and
+stress gates were executed for the 1.0.0 release-candidate audit and recorded
+in the release report and [release notes](docs/release-notes-1.0.0.md).
+GitHub-hosted CI jobs (including Ubuntu standard Docker), remote self-hosted
+Debian 13 jobs, and the exact Debian 13 + standard Docker CI cell remain
+unverified until those workflows run and upload their release-report artifacts;
+unverified cells are listed in the report instead of passing implicitly.
 
 ## Contributing and maintenance
 
@@ -757,10 +782,12 @@ implicitly.
   `docs/release-report-template.md`); re-read the sudoers rule with `visudo`,
   confirm no setuid/daemon/socket and no residual helper/bpftrace processes;
   update `THIRD_PARTY_NOTICES.md`, `debian/copyright`, README/man pages,
-  `docs/security-model.md`, `docs/performance.md`, changelog/version and
-  `SOURCE_DATE_EPOCH`; tag `v1.0.0` only after all required gates pass with no
-  hidden skips. Historical evidence and local planning notes under
-  `docs/local_docs/` are intentionally ignored by Git.
+  `docs/security-model.md`, `docs/performance.md`, `debian/changelog`/version,
+  release notes, and `SOURCE_DATE_EPOCH`; publish checksums and the release
+  report; tag `v1.0.0` only after all required gates pass with no hidden skips
+  and any unverified external CI cells are explicitly recorded. Historical
+  evidence and local planning notes under `docs/local_docs/` are intentionally
+  ignored by Git.
 
 ## License
 

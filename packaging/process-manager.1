@@ -271,8 +271,12 @@ rather than assumed to be host sockets; engine version and mode are displayed.
 Published rootless ports are often owned on the host by a port forwarder (for
 example rootlesskit); the mapping remains visible but the backend container
 process is labeled restricted/rootless forwarder until a container scope is
-approved. Unsupported or unverified rootless variants use degraded labels
-rather than inferred ownership. Docker names, IDs, images, labels, states, and
+approved. Standard rootful Docker runs container processes as root, so an
+unprivileged TUI user normally cannot read the container netns inode; container
+scope approval/capture then reports an incomplete container scope, while
+mappings, cgroup ID, and PID translation remain visible. Unsupported or
+unverified rootless variants use degraded labels rather than inferred ownership.
+Docker names, IDs, images, labels, states, and
 network modes are treated as untrusted display text.
 .SH HELPER APPROVAL
 Restricted details need the optional helper package and an administrator
@@ -362,9 +366,11 @@ after the backend reports ready. The backend runs in its own process group
 with parent-death signal; the helper kills and reaps the whole group on stop,
 timeout, target exit, session close, EOF, or shutdown. Backend output is
 bounded; the helper enforces limits of 4096 bytes per line, 100,000 records,
-4096 retained flows, 8 MiB output, and 60 seconds elapsed. Live IPv6 capture
-validation and standard Docker combinations remain explicit Phase 7 opt-in
-gates; see
+4096 retained flows, 8 MiB output, and 60 seconds elapsed. Live IPv6
+process-scope capture passed on the 1.0.0 release-candidate host; container IPv6
+capture and standard Docker container-scope capture remain unverified
+combinations (standard Docker container scope is also limited by unprivileged
+netns access). See
 .BR docs/adr/0001-capture-backend.md .
 .SH FILES
 .TP
@@ -475,9 +481,13 @@ between one-second samples; UDP has no sampled TCP rate counter. Docker access
 requires a Unix socket readable by the user; rootless host-network listeners
 may not be visible in the host namespace and are labeled restricted, and
 published rootless ports may be owned by a host forwarder with backend
-attribution restricted unless a container scope is approved. Standard Docker on Debian 13 and other
-kernel/version combinations remain unverified until recorded by Phase 7 live
-gates.
+attribution restricted unless a container scope is approved. With standard
+rootful Docker, an unprivileged user normally cannot read a root-owned
+container's netns inode, so container-scope approval/capture reports an
+incomplete container scope while mappings, cgroup ID, and PID translation
+remain visible. Standard Docker was live-verified locally on Debian 13 during
+the 1.0.0 release-candidate audit; GitHub-hosted CI and other kernel/version
+combinations remain listed as unverified in the release report until recorded.
 .PP
 Proxy environment values reflect the initial environment visible in procfs
 and may be stale or inaccessible; endpoint evidence does not prove that

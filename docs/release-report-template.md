@@ -235,24 +235,34 @@ Use this scaffold when publishing a release summary; fill values from
 
 ## Unverified environments in this workspace
 
-The local Task 21 validation environment cannot push branches or trigger remote
-GitHub Actions. Therefore the following CI environments are implemented and
-locally validated by workflow parsing/stubbed scripts, but are **unverified**
+The local Task 22 validation environment could not push branches or trigger
+remote GitHub Actions. Therefore the following CI environments are implemented
+and locally validated by workflow parsing/stubbed scripts, but are **unverified**
 until actually run:
 
 - GitHub-hosted Ubuntu standard Docker job (`ubuntu-standard-docker`, AT19
-  standard Docker lookup).
+  standard Docker lookup). An isolated standard Docker 29.10.1 engine was
+  verified locally on Debian 13 during Task 22 and is reported separately as
+  `debian13-standard-docker`; it does not replace the hosted Ubuntu cell.
 - Any GitHub-hosted runner job (`ubuntu-fixture`, per-user, race, fuzz,
   security, Debian 13 container package job) as an actual remote run.
 - Debian 13 self-hosted/VM rootless Docker job (`debian13-rootless-docker`),
-  including live rootless capture and helper checks.
+  including live rootless capture and helper checks, as a remote CI run (the
+  equivalent local Debian 13 host evidence is recorded separately in the Task
+  22 report).
 - Debian 13 self-hosted/VM controlled-sudo real helper job
-  (`debian13-helper-live`).
+  (`debian13-helper-live`), as a remote CI run.
 - Exact Debian 13 + standard Docker combination
-  (`debian13-standard-docker`), since the optional job requires a matching
-  runner and repository variable.
+  (`debian13-standard-docker`), since the optional remote job requires a
+  matching runner and repository variable. Task 22 executed this combination
+  locally with an isolated temporary rootful daemon and records the local cell
+  detail; remote CI remains unverified until the workflow artifact exists.
+- Exact Debian 13 + standard Docker unprivileged container-scope approval/capture
+  was not verified: standard rootful container processes are root-owned and
+  their `/proc/<pid>/ns/net` is normally unreadable to an ordinary user.
 
-Local evidence from Task 20 (Debian 13 host rootless Docker, real helper,
-capture, stress, fixture suite) remains recorded in `docs/local_docs/`; it is
-not a substitute for the remote CI cells above. Do not mark any of these cells
-passed without a corresponding CI report artifact.
+Local evidence from Task 20/Task 22 (Debian 13 host rootless Docker, isolated
+standard Docker, real helper, capture, stress, fixture/package suites) is
+recorded in `docs/local_docs/` and release artifacts; it is not a substitute
+for remote CI cells above. Do not mark any remote CI cell passed without a
+corresponding CI report artifact.

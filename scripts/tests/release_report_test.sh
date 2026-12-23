@@ -182,6 +182,26 @@ assert_json "$tmp_dir/report-optional/release-report.json" 'data["counts"]["opti
 assert_json "$tmp_dir/report-optional/release-report.json" 'len(data["coverage"]["skipped"]) == 1 and data["coverage"]["skipped"][0]["optional"]'
 assert_contains "$tmp_dir/report-optional/release-report.md" "TestLiveHelperApprovalRefreshRejectionAndCleanup"
 
+multi_pass_stream="$tmp_dir/multi-pass.json"
+cat >"$multi_pass_stream" <<'EOF'
+{"Action":"run","Package":"tests/acceptance","Test":"TestLiveCaptureScopesShortFlowsAndFilters"}
+{"Action":"pass","Package":"tests/acceptance","Test":"TestLiveCaptureScopesShortFlowsAndFilters"}
+EOF
+multi_skip_stream="$tmp_dir/multi-skip.json"
+cat >"$multi_skip_stream" <<'EOF'
+{"Action":"run","Package":"tests/acceptance","Test":"TestLiveCaptureScopesShortFlowsAndFilters"}
+{"Action":"output","Package":"tests/acceptance","Test":"TestLiveCaptureScopesShortFlowsAndFilters","Output":"unrequested gate in this stream\n"}
+{"Action":"skip","Package":"tests/acceptance","Test":"TestLiveCaptureScopesShortFlowsAndFilters"}
+EOF
+expect_success "aggregate stream keeps cross-stream optional skip visible" bash scripts/release-report.sh \
+  --out-dir "$tmp_dir/report-multi" \
+  --stream "pass=$multi_pass_stream" \
+  --stream "skip=$multi_skip_stream" \
+  --require-test TestLiveCaptureScopesShortFlowsAndFilters
+assert_json "$tmp_dir/report-multi/release-report.json" 'data["overall_status"] == "passed" and data["counts"]["required_passed"] == 1 and data["counts"]["required_skipped"] == 0 and data["counts"]["optional_skipped"] == 1'
+assert_json "$tmp_dir/report-multi/release-report.json" 'any(s["name"] == "TestLiveCaptureScopesShortFlowsAndFilters" and s["optional"] and not s["required"] for s in data["coverage"]["skipped"])'
+pass "aggregate multi-stream required pass with other-stream optional skip stays visible"
+
 nonlive_skip="$tmp_dir/nonlive-skip.json"
 cat >"$nonlive_skip" <<'EOF'
 {"Action":"run","Package":"example/pkg","Test":"TestFixtureSkipped"}
@@ -500,9 +520,11 @@ case "${1:-}" in
     ;;
   ps)
     filter=""
+    no_trunc=0
     for arg in "$@"; do
       case "$arg" in
         label=*) filter="${arg#label=}" ;;
+        --no-trunc) no_trunc=1 ;;
       esac
     done
     rid="${filter#*=}"
@@ -510,7 +532,11 @@ case "${1:-}" in
       while read -r id lrid; do
         [[ -n "$id" ]] || continue
         if [[ "$lrid" == "$rid" ]]; then
-          printf '%s\n' "$id"
+          if [[ "$no_trunc" == "1" ]]; then
+            printf '%s\n' "$id"
+          else
+            printf '%s\n' "${id:0:12}"
+          fi
         fi
       done <"$state"
     fi
@@ -581,6 +607,9 @@ if [[ "${FAKE_ACCEPTANCE_TRACK_REMOVED:-0}" == "1" ]]; then
 fi
 if [[ "${FAKE_ACCEPTANCE_LEAVE:-0}" == "1" ]]; then
   printf 'id\t%s\trun_id\t%s\tsocket\t%s\n' "$id" "$PM_TEST_RUN_ID" "${PM_TEST_DOCKER_HOST#unix://}" >>"$PM_TEST_CONTAINER_LOG"
+  printf '%s %s\n' "$id" "$PM_TEST_RUN_ID" >>"$FAKE_DOCKER_STATE"
+fi
+if [[ "${FAKE_ACCEPTANCE_LEAVE_UNTRACKED:-0}" == "1" ]]; then
   printf '%s %s\n' "$id" "$PM_TEST_RUN_ID" >>"$FAKE_DOCKER_STATE"
 fi
 if [[ "${FAKE_ACCEPTANCE_SLEEP:-0}" == "1" ]]; then
@@ -658,6 +687,14 @@ assert_contains "$live_log" "docker rm -f aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 assert_not_contains "$live_log" "docker rm -f bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 assert_not_contains "$live_state" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 assert_contains "$live_state" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb unrelated-run"
+
+live_run leftover-untracked FAKE_ACCEPTANCE_LEAVE_UNTRACKED=1 -- --mode standard --env-id ubuntu-standard-docker
+[[ "$live_rc" -eq 0 ]] || fail "ci-live-docker untracked leftover sweep exited $live_rc: $(cat "$tmp_dir/live-leftover-untracked.out")"
+assert_contains "$live_log" "docker ps -aq --no-trunc --filter"
+assert_contains "$live_log" "docker rm -f aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+assert_not_contains "$live_state" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+assert_contains "$live_state" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb unrelated-run"
+assert_json "$live_out/metadata.json" 'any(c["name"] == "container-cleanup" and c["status"] == "passed" for c in data["commands"])'
 
 live_run leftovers-remain FAKE_ACCEPTANCE_LEAVE=1 FAKE_DOCKER_RM_STUCK=1 -- --mode standard --env-id ubuntu-standard-docker
 [[ "$live_rc" -ne 0 ]] || fail "ci-live-docker leftover container was accepted"

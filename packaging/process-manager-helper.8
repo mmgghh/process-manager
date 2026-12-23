@@ -189,9 +189,10 @@ returned by tcp_recvmsg/udp_recvmsg or moved by tcp_splice_read, excluding
 packet headers, loopback framing, handshakes, control packets, and
 retransmissions. No payload bytes are read, emitted, or stored. Remote
 address/port filtering is performed in Go on parsed numeric endpoints, not in
-the script. Product scripts include IPv4 and IPv6 probing, but live IPv6
-validation and standard Docker live validation remain explicit Phase 7 opt-in
-gates.
+the script. Product scripts include IPv4 and IPv6 probing; live IPv6
+process-scope capture passed on the 1.0.0 release-candidate host, while container
+IPv6 capture and standard Docker container-scope capture remain unverified
+combinations.
 .PP
 Capture defaults to 10 seconds and is allowed for 1-60 seconds. The backend
 runs in its own process group with PR_SET_PDEATHSIG=SIGTERM, is sent SIGTERM
@@ -293,9 +294,11 @@ helper minimizes attack surface but does not eliminate that risk. Capture
 requires the exact pinned bpftrace version and kernel BTF/lockdown/cgroup
 constraints, is lossy under micro-syscall bursts with drops labeled, has
 startup/teardown latency and memory cost, does not cover every zero-copy socket
-path, and live IPv6/problem combinations remain opt-in release gates. Port
-scope is host-netns only; container scope requires a complete pinned container
-and readable engine socket; rootless host-network listeners may not be visible
+path, and live IPv6/container/standard Docker combinations remain opt-in
+release gates. Port scope is host-netns only; container scope requires a complete
+pinned container (including a readable netns inode, which standard rootful
+Docker normally denies to unprivileged users) and readable engine socket;
+rootless host-network listeners may not be visible
 from the host namespace and are labeled restricted. Procfs hidepid, Yama ptrace_scope, capabilities, LSMs,
 or sudo policy may still deny approved reads. There is no persisted history or
 audit trail inside the tool.

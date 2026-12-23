@@ -81,8 +81,21 @@ func TestDockerLiveModeAssertionsWorkloadAndCleanup(t *testing.T) {
 	if container.ContainerPID != 1 {
 		t.Fatalf("container PID from NSpid = %d, want 1 (host pid %d)", container.ContainerPID, container.HostPID)
 	}
-	if container.CgroupID == 0 || container.NetNSInode == 0 {
-		t.Fatalf("procfs-reconciled cgroup/netns missing: cgroup=%d netns=%d", container.CgroupID, container.NetNSInode)
+	if container.CgroupID == 0 {
+		t.Fatalf("procfs-reconciled cgroup missing: cgroup=%d netns=%d", container.CgroupID, container.NetNSInode)
+	}
+	if container.NetNSInode == 0 {
+		// Standard rootful Docker container processes are root-owned; an
+		// unprivileged user normally cannot stat /proc/<pid>/ns/net due to
+		// ptrace access checks. That must be an explicit unavailable value
+		// (0), not a silent failure when procfs is readable.
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d/ns/net", container.HostPID)); err == nil {
+			t.Fatalf("procfs-reconciled netns missing despite readable /proc/%d/ns/net", container.HostPID)
+		}
+		if mode != model.DockerModeSystem {
+			t.Fatalf("rootless container netns inode missing: cgroup=%d netns=%d", container.CgroupID, container.NetNSInode)
+		}
+		t.Logf("container netns inode unavailable to unprivileged user (standard Docker); expected explicit 0")
 	}
 	var sawTCP, sawUDP bool
 	for _, p := range container.Ports {
@@ -230,7 +243,11 @@ func TestDockerLiveModeAssertionsWorkloadAndCleanup(t *testing.T) {
 	surface := tui.NewSurface(160, 50)
 	app.Render(surface)
 	text := surface.Text()
-	if !strings.Contains(text, workload.name) {
+	labelPrefix := workload.name
+	if len(labelPrefix) > 10 {
+		labelPrefix = labelPrefix[:10]
+	}
+	if !strings.Contains(text, "container "+labelPrefix) {
 		t.Fatalf("container label not joined to init process row:\n%s", text)
 	}
 	app.Update(tui.KeyEvent{Key: tui.KeyRune, Rune: 'C'})

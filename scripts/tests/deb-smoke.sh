@@ -15,6 +15,13 @@ version="$(dpkg-parsechangelog -S Version)"
 arch="$(dpkg --print-architecture)"
 main_deb="${1:-$repo_root/dist/process-manager_${version}_${arch}.deb}"
 helper_deb="${2:-$repo_root/dist/process-manager-helper_${version}_${arch}.deb}"
+# apt-get treats bare relative paths as package names; normalize to absolute.
+if [[ "$main_deb" != /* ]]; then
+  main_deb="$repo_root/${main_deb#./}"
+fi
+if [[ "$helper_deb" != /* ]]; then
+  helper_deb="$repo_root/${helper_deb#./}"
+fi
 [[ -f "$main_deb" ]] || fail "missing main package: $main_deb (run scripts/build-deb.sh)"
 [[ -f "$helper_deb" ]] || fail "missing helper package: $helper_deb (run scripts/build-deb.sh)"
 
