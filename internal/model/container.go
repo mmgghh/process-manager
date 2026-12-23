@@ -73,12 +73,12 @@ type ContainerSnapshot struct {
 
 // ContainerScope pins a container instance and its trust boundaries.
 type ContainerScope struct {
-	EngineSocket string
-	ContainerID  string
-	StartedAt    time.Time
-	InitProcess  ProcessID
-	CgroupID     uint64
-	NetNSInode   uint64
+	EngineSocket string    `json:"engine_socket"`
+	ContainerID  string    `json:"container_id"`
+	StartedAt    time.Time `json:"started_at"`
+	InitProcess  ProcessID `json:"init_process"`
+	CgroupID     uint64    `json:"cgroup_id"`
+	NetNSInode   uint64    `json:"netns_inode"`
 }
 
 // ValidContainerID reports whether id is a full 64-character hexadecimal

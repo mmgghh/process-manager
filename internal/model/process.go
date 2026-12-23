@@ -9,9 +9,9 @@ import (
 // ProcessID is the continuity key for a process instance. PID reuse is
 // detected by comparing BootID and StartTicks along with PID.
 type ProcessID struct {
-	BootID     string
-	PID        int
-	StartTicks uint64
+	BootID     string `json:"boot_id"`
+	PID        int    `json:"pid"`
+	StartTicks uint64 `json:"start_ticks"`
 }
 
 // Equal reports whether id and other identify the same process instance.

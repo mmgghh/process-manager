@@ -41,20 +41,20 @@ var (
 
 // Capabilities describes a provider's readiness and byte accounting scope.
 type Capabilities struct {
-	Available bool
-	Provider  string
-	ByteScope string // "socket_app_bytes" or "network_bytes"
-	Reasons   []model.Reading[string]
+	Available bool                    `json:"available"`
+	Provider  string                  `json:"provider"`
+	ByteScope string                  `json:"byte_scope"` // "socket_app_bytes" or "network_bytes"
+	Reasons   []model.Reading[string] `json:"reasons,omitempty"`
 }
 
 // CaptureRequest describes a bounded capture request. Validate and normalize
 // it with NormalizeRequest before passing it to a provider.
 type CaptureRequest struct {
-	Target     model.CaptureTarget // exactly one of process/port/container
-	Protocols  []model.Transport   // TCP and/or UDP; empty means both
-	Duration   time.Duration       // default 10s, allowed 1s..60s
-	RemoteAddr netip.Addr          // optional numeric filter
-	RemotePort uint16              // optional
+	Target     model.CaptureTarget `json:"target"`                // exactly one of process/port/container
+	Protocols  []model.Transport   `json:"protocols,omitempty"`   // TCP and/or UDP; empty means both
+	Duration   time.Duration       `json:"duration,omitempty"`    // default 10s, allowed 1s..60s
+	RemoteAddr netip.Addr          `json:"remote_addr,omitempty"` // optional numeric filter
+	RemotePort uint16              `json:"remote_port,omitempty"` // optional
 }
 
 // ObservationCoverage labels how well an observation is attributed to scope.
@@ -80,23 +80,23 @@ func (c ObservationCoverage) Valid() bool {
 // Observation is one retained flow observation at a timestamp. Sent and
 // Received are metadata byte counts for that observation.
 type Observation struct {
-	At       time.Time
-	Protocol model.Transport
-	Local    netip.AddrPort
-	Remote   netip.AddrPort
-	Sent     uint64
-	Received uint64
-	Coverage ObservationCoverage
+	At       time.Time           `json:"at"`
+	Protocol model.Transport     `json:"protocol"`
+	Local    netip.AddrPort      `json:"local"`
+	Remote   netip.AddrPort      `json:"remote"`
+	Sent     uint64              `json:"sent"`
+	Received uint64              `json:"received"`
+	Coverage ObservationCoverage `json:"coverage"`
 }
 
 // Coverage carries provider coverage and loss counters. Counters are
 // snapshots reported by the provider, not values to be synthesized from zero.
 type Coverage struct {
-	ObservedInScope uint64
-	Shared          uint64
-	Unowned         uint64
-	Aggregated      uint64
-	Dropped         uint64
+	ObservedInScope uint64 `json:"observed_in_scope"`
+	Shared          uint64 `json:"shared"`
+	Unowned         uint64 `json:"unowned"`
+	Aggregated      uint64 `json:"aggregated"`
+	Dropped         uint64 `json:"dropped"`
 }
 
 // CompletionReason is the terminal outcome of a capture stream.
@@ -130,24 +130,24 @@ func (r CompletionReason) String() string {
 // CaptureSummary is the terminal event summary. It is present only on the
 // final event of a stream.
 type CaptureSummary struct {
-	Reason       CompletionReason
-	Message      string // safe explanation
-	Provider     string
-	ByteScope    string
-	StartedAt    time.Time
-	EndedAt      time.Time
-	Duration     time.Duration
-	Observations uint64
-	Flows        uint64
-	Coverage     Coverage
+	Reason       CompletionReason `json:"reason"`
+	Message      string           `json:"message,omitempty"` // safe explanation
+	Provider     string           `json:"provider,omitempty"`
+	ByteScope    string           `json:"byte_scope,omitempty"`
+	StartedAt    time.Time        `json:"started_at"`
+	EndedAt      time.Time        `json:"ended_at"`
+	Duration     time.Duration    `json:"duration"`
+	Observations uint64           `json:"observations"`
+	Flows        uint64           `json:"flows"`
+	Coverage     Coverage         `json:"coverage"`
 }
 
 // Event carries an observation, coverage/drop counters, or the terminal
 // summary. Summary is present only as the final event.
 type Event struct {
-	Observation *Observation
-	Coverage    *Coverage
-	Summary     *CaptureSummary
+	Observation *Observation    `json:"observation,omitempty"`
+	Coverage    *Coverage       `json:"coverage,omitempty"`
+	Summary     *CaptureSummary `json:"summary,omitempty"`
 }
 
 // Provider is the backend-neutral capture interface. Capture validates req

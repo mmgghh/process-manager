@@ -229,10 +229,10 @@ type ProxyEnvReading struct {
 
 // PortScope pins a network namespace, local bind endpoint, and transport(s).
 type PortScope struct {
-	NetNSInode uint64
-	Protocols  []Transport
-	LocalPort  uint16
-	BindAddr   netip.Addr
+	NetNSInode uint64      `json:"netns_inode"`
+	Protocols  []Transport `json:"protocols"`
+	LocalPort  uint16      `json:"local_port"`
+	BindAddr   netip.Addr  `json:"bind_addr"`
 }
 
 // Validate checks that the port scope has a complete pinned target.

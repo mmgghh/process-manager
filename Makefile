@@ -3,6 +3,7 @@ VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 MODULE := github.com/mmgghh/process-manager
 BINARY := dist/process-manager
+HELPER_BINARY := dist/process-manager-helper
 LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT)
 
 .PHONY: build test race lint vendor package clean
@@ -10,6 +11,7 @@ LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)
 build:
 	@mkdir -p dist
 	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/process-manager
+	CGO_ENABLED=0 $(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(HELPER_BINARY) ./cmd/process-manager-helper
 
 test:
 	$(GO) test ./...
