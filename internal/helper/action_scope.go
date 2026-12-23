@@ -128,13 +128,66 @@ func (s *session) openUnitActionScope(ctx context.Context, requested *model.Unit
 	if err != nil || !live.Equal(target.MainProcess) {
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "process identity changed"}
 	}
+	restarter := s.deps.UnitActionRestarter()
+	if restarter == nil {
+		return &access.RemoteError{Code: access.CodeUnavailable, Message: "unit restarter unavailable"}
+	}
+	verification := restarter.VerifyService(ctx, target)
+	if verification.State != model.Measured {
+		return unitActionVerificationError(ctx, verification)
+	}
+	if ctx.Err() != nil {
+		return &access.RemoteError{Code: access.CodeCanceled, Message: "request cancelled"}
+	}
+	if pidFD.Exited() {
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "process exited"}
+	}
+	live, err = s.liveProcessID(target.MainProcess.PID)
+	if err != nil || !live.Equal(target.MainProcess) {
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "process identity changed"}
+	}
+	if pidFD.Exited() {
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "process exited"}
+	}
 	s.mu.Lock()
 	s.procID = target.MainProcess
 	s.pidFD = pidFD
 	s.actionUnitTarget = &target
+	s.unitRestarter = restarter
 	s.mu.Unlock()
 	cleanup = false
 	return nil
+}
+
+func unitActionVerificationError(ctx context.Context, verification systemd.ServiceVerification) *access.RemoteError {
+	if verification.State == model.Incomplete && verification.Reason == "cancelled" ||
+		(ctx != nil && ctx.Err() != nil) {
+		return &access.RemoteError{Code: access.CodeCanceled, Message: "request cancelled"}
+	}
+	switch verification.State {
+	case model.Denied:
+		switch verification.Reason {
+		case "unit mismatch":
+			return &access.RemoteError{Code: access.CodeOutOfScope, Message: "unit mismatch"}
+		case "main pid mismatch":
+			return &access.RemoteError{Code: access.CodeOutOfScope, Message: "main process mismatch"}
+		case "permission denied":
+			return &access.RemoteError{Code: access.CodeOutOfScope, Message: "unit permission denied"}
+		default:
+			return &access.RemoteError{Code: access.CodeOutOfScope, Message: "unit verification failed"}
+		}
+	case model.Unavailable:
+		if verification.Reason == "systemd unavailable" {
+			return &access.RemoteError{Code: access.CodeUnavailable, Message: "unit service unavailable"}
+		}
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "unit unavailable"}
+	case model.Exited:
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "process exited"}
+	case model.Incomplete:
+		return &access.RemoteError{Code: access.CodeUnavailable, Message: "unit verification unavailable"}
+	default:
+		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "unit verification failed"}
+	}
 }
 
 func validActionEngineSocketPath(path string) bool {
@@ -191,7 +244,7 @@ func (s *session) openContainerActionScope(ctx context.Context, requested *model
 	if container.DataState != model.Measured {
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "container unavailable"}
 	}
-	if _, reason, ok := validateActionContainerInspect(container, target); !ok {
+	if _, reason, ok := docker.ValidateActionInspect(container, target); !ok {
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: reason}
 	}
 
@@ -255,37 +308,6 @@ func (s *session) validateActionTarget(target model.ProcessTarget, fd PidFD) *ac
 	return nil
 }
 
-func validateActionContainerInspect(container model.Container, target model.ContainerTarget) (model.DataState, string, bool) {
-	if container.DataState != model.Measured {
-		return model.Incomplete, "container inspect incomplete", false
-	}
-	if !strings.EqualFold(container.ID, target.ContainerID) {
-		return model.Denied, "container identity mismatch", false
-	}
-	if container.StartedAt.IsZero() || !container.StartedAt.Equal(target.StartedAt) {
-		return model.Denied, "container start time mismatch", false
-	}
-	if strings.TrimSpace(container.State) == "" || !strings.EqualFold(strings.TrimSpace(container.State), "running") {
-		return model.Denied, "container is not running", false
-	}
-	if target.InitProcess == nil || container.HostPID <= 0 || container.HostPID != target.InitProcess.PID {
-		return model.Denied, "container init process mismatch", false
-	}
-	if container.CgroupID == 0 {
-		return model.Incomplete, "container cgroup unavailable", false
-	}
-	if container.CgroupID != target.CgroupID {
-		return model.Denied, "container cgroup mismatch", false
-	}
-	if container.NetNSInode == 0 {
-		return model.Incomplete, "container network namespace unavailable", false
-	}
-	if container.NetNSInode != target.NetNSInode {
-		return model.Denied, "container network namespace mismatch", false
-	}
-	return model.Measured, "", true
-}
-
 func (s *session) revalidatePinnedActionProcess(expected model.ProcessID, fd PidFD) (model.DataState, string, bool) {
 	if fd == nil {
 		return model.Incomplete, "pidfd unavailable", false
@@ -336,6 +358,7 @@ func (s *session) executeAction(ctx context.Context) (any, *access.RemoteError) 
 	containerTarget := s.actionContainerTarget
 	fd := s.pidFD
 	dockerClient := s.docker
+	unitRestarter := s.unitRestarter
 	if s.kind != access.ScopeAction || fd == nil ||
 		(processTarget == nil && unitTarget == nil && containerTarget == nil) {
 		s.mu.Unlock()
@@ -367,7 +390,7 @@ func (s *session) executeAction(ctx context.Context) (any, *access.RemoteError) 
 			ObserveTimeout: observeTimeout,
 		})
 	case unitTarget != nil:
-		result = s.executeUnitAction(ctx, unitCopy, fd)
+		result = s.executeUnitAction(ctx, unitCopy, fd, unitRestarter)
 	case containerTarget != nil:
 		result = s.executeContainerAction(ctx, containerCopy, fd, dockerClient)
 	}
@@ -395,9 +418,9 @@ func (s *session) releaseActionResources() {
 	}
 }
 
-func (s *session) executeUnitAction(ctx context.Context, target model.UnitTarget, fd PidFD) model.ActionResult {
+func (s *session) executeUnitAction(ctx context.Context, target model.UnitTarget, fd PidFD, restarter systemd.Restarter) model.ActionResult {
 	fail := func(state model.DataState, reason string) model.ActionResult {
-		return rejectedActionOutcome(model.ActionRestartUnit, state, reason, s.now())
+		return action.RejectedResult(model.ActionRestartUnit, state, reason, s.now())
 	}
 	if target.Manager != model.UnitManagerSystem || target.Validate() != nil {
 		return fail(model.Denied, "invalid unit target")
@@ -411,17 +434,19 @@ func (s *session) executeUnitAction(ctx context.Context, target model.UnitTarget
 	if ctx.Err() != nil {
 		return fail(model.Incomplete, "cancelled")
 	}
-	restarter := s.deps.UnitActionRestarter()
 	if restarter == nil {
 		return fail(model.Unavailable, "unit restarter unavailable")
 	}
 	obs := restarter.RestartService(ctx, target)
-	return s.buildUnitActionResult(ctx, target, obs)
+	return action.UnitRestartResult(ctx, target, obs, action.RestartResultOptions{
+		Root: s.root,
+		Now:  s.now,
+	})
 }
 
 func (s *session) executeContainerAction(ctx context.Context, target model.ContainerTarget, fd PidFD, client DockerClient) model.ActionResult {
 	fail := func(state model.DataState, reason string) model.ActionResult {
-		return rejectedActionOutcome(model.ActionRestartContainer, state, reason, s.now())
+		return action.RejectedResult(model.ActionRestartContainer, state, reason, s.now())
 	}
 	if err := target.Validate(); err != nil || target.InitProcess == nil || target.CgroupID == 0 || target.NetNSInode == 0 {
 		return fail(model.Denied, "invalid container target")
@@ -442,7 +467,7 @@ func (s *session) executeContainerAction(ctx context.Context, target model.Conta
 	if container.DataState != model.Measured {
 		return fail(model.Unavailable, "container engine unavailable")
 	}
-	if state, reason, ok := validateActionContainerInspect(container, target); !ok {
+	if state, reason, ok := docker.ValidateActionInspect(container, target); !ok {
 		return fail(state, reason)
 	}
 	currentEngine, rerr := statEngineSocket(s.deps, target.EngineSocket)
@@ -460,131 +485,8 @@ func (s *session) executeContainerAction(ctx context.Context, target model.Conta
 		return fail(model.Unavailable, "container restarter unavailable")
 	}
 	obs := restarter.RestartContainer(ctx, target)
-	return s.buildContainerActionResult(ctx, target, obs)
-}
-
-func normalizeRestartObservation(state model.DataState, reason string, accepted bool) (model.DataState, string) {
-	if !state.Valid() {
-		state = model.Incomplete
-	}
-	if !accepted && state == model.Measured {
-		state = model.Incomplete
-		if reason == "" {
-			reason = "restart not accepted"
-		}
-	}
-	if state != model.Measured && reason == "" {
-		reason = "restart not accepted"
-	}
-	return state, reason
-}
-
-func (s *session) buildUnitActionResult(ctx context.Context, target model.UnitTarget, obs systemd.RestartObservation) model.ActionResult {
-	observedAt := obs.ObservedAt
-	if observedAt.IsZero() {
-		observedAt = s.now()
-	}
-	state, reason := normalizeRestartObservation(obs.State, obs.Reason, obs.Accepted)
-	result := model.ActionResult{
-		Kind:       model.ActionRestartUnit,
-		State:      state,
-		Reason:     reason,
-		Accepted:   obs.Accepted,
-		ObservedAt: observedAt,
-	}
-	if obs.Accepted && state == model.Measured && obs.MainPID > 0 {
-		replacement, err := s.root.ReadProcessID(obs.MainPID)
-		if err != nil || replacement.Validate() != nil || replacement.Equal(target.MainProcess) {
-			result.State = model.Incomplete
-			result.Reason = "replacement identity unavailable"
-		} else {
-			result.Replacement = &replacement
-		}
-	}
-	result.Presence = s.observeActionProcessPresence(ctx, target.MainProcess.PID, target.MainProcess.BootID)
-	return result
-}
-
-func (s *session) buildContainerActionResult(ctx context.Context, target model.ContainerTarget, obs docker.RestartObservation) model.ActionResult {
-	observedAt := obs.ObservedAt
-	if observedAt.IsZero() {
-		observedAt = s.now()
-	}
-	state, reason := normalizeRestartObservation(obs.State, obs.Reason, obs.Accepted)
-	result := model.ActionResult{
-		Kind:       model.ActionRestartContainer,
-		State:      state,
-		Reason:     reason,
-		Accepted:   obs.Accepted,
-		ObservedAt: observedAt,
-	}
-	if obs.Accepted && state == model.Measured {
-		result.Started = true
-		result.ReplacementStartedAt = obs.StartedAt
-		if obs.HostPID > 0 {
-			replacement, err := s.root.ReadProcessID(obs.HostPID)
-			if err != nil || replacement.Validate() != nil ||
-				(target.InitProcess != nil && replacement.Equal(*target.InitProcess)) {
-				result.State = model.Incomplete
-				result.Reason = "replacement identity unavailable"
-			} else {
-				result.Replacement = &replacement
-			}
-		} else {
-			result.State = model.Incomplete
-			result.Reason = "replacement identity unavailable"
-		}
-	}
-	if target.InitProcess == nil {
-		result.Presence = model.ProcessPresence{
-			State:      model.Incomplete,
-			Reason:     "init process unavailable",
-			ObservedAt: s.now(),
-		}
-	} else {
-		result.Presence = s.observeActionProcessPresence(ctx, target.InitProcess.PID, target.InitProcess.BootID)
-	}
-	return result
-}
-
-func (s *session) observeActionProcessPresence(ctx context.Context, pid int, bootID string) model.ProcessPresence {
-	presence := processctl.ObservePresence(ctx, s.root, pid, bootID)
-	if presence.ObservedAt.IsZero() {
-		presence.ObservedAt = s.now()
-	}
-	if err := presence.Validate(); err != nil {
-		presence = model.ProcessPresence{
-			State:      model.Incomplete,
-			Reason:     "invalid observation",
-			ObservedAt: presence.ObservedAt,
-		}
-	}
-	if ctx != nil && ctx.Err() != nil {
-		presence = model.ProcessPresence{
-			State:      model.Incomplete,
-			Reason:     "cancelled",
-			ObservedAt: s.now(),
-		}
-	}
-	return presence
-}
-
-func rejectedActionOutcome(kind model.ActionKind, state model.DataState, reason string, observedAt time.Time) model.ActionResult {
-	presenceState := model.Incomplete
-	presenceReason := "not observed"
-	if state == model.Exited {
-		presenceState = model.Exited
-		presenceReason = reason
-	}
-	return model.ActionResult{
-		Kind:       kind,
-		State:      state,
-		Reason:     reason,
-		ObservedAt: observedAt,
-		Presence: model.ProcessPresence{
-			State:      presenceState,
-			Reason:     presenceReason,
-			ObservedAt: observedAt,
-		},
-	}
+	return action.ContainerRestartResult(ctx, target, obs, action.RestartResultOptions{
+		Root: s.root,
+		Now:  s.now,
+	})
 }

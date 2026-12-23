@@ -220,7 +220,7 @@ func (r *actionRestarter) RestartContainer(ctx context.Context, target model.Con
 	if err != nil {
 		return r.failureFromError(ctx, err)
 	}
-	if state, reason, ok := validateActionInspect(container, target); !ok {
+	if state, reason, ok := ValidateActionInspect(container, target); !ok {
 		return r.failure(state, reason)
 	}
 	if ctx.Err() != nil {
@@ -263,7 +263,10 @@ func (r *actionRestarter) RestartContainer(ctx context.Context, target model.Con
 	return r.observeRestart(ctx, target, id, apiVersion)
 }
 
-func validateActionInspect(container model.Container, target model.ContainerTarget) (model.DataState, string, bool) {
+// ValidateActionInspect checks that one measured Docker inspect matches the
+// pinned container target identity, running state, init process, cgroup, and
+// network namespace. It returns a typed state/reason on rejection.
+func ValidateActionInspect(container model.Container, target model.ContainerTarget) (model.DataState, string, bool) {
 	if container.DataState != model.Measured {
 		return model.Incomplete, "container inspect incomplete", false
 	}

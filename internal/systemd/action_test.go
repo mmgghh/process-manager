@@ -125,6 +125,209 @@ func newTestRestarter(factory managerFactory, manager model.UnitManager) *dbusRe
 
 const demoUnitPath = "/org/freedesktop/systemd1/unit/demo_2eservice"
 
+func TestRestarterVerifyServiceChecksOwnershipWithoutRestart(t *testing.T) {
+	t.Run("valid system service", func(t *testing.T) {
+		mgr := &restartFakeManager{
+			unitPath: demoUnitPath,
+			mainPIDs: []int{4242},
+		}
+		factory := &restartFakeFactory{system: mgr}
+		r := newTestRestarter(factory, model.UnitManagerSystem)
+
+		verification := r.VerifyService(context.Background(), restartTarget(model.UnitManagerSystem))
+		if verification.State != model.Measured || verification.Reason != "" {
+			t.Fatalf("verification = %+v, want Measured with empty reason", verification)
+		}
+		if verification.ObservedAt.IsZero() {
+			t.Fatal("ObservedAt is zero")
+		}
+		if mgr.restart != 0 {
+			t.Fatalf("RestartUnit calls = %d, want 0", mgr.restart)
+		}
+		if factory.systemCalls != 1 || factory.userCalls != 0 {
+			t.Fatalf("factory calls system=%d user=%d, want 1/0", factory.systemCalls, factory.userCalls)
+		}
+		if mgr.getCalls != 1 || mgr.getPID != 4242 {
+			t.Fatalf("GetUnitByPID calls = %d pid = %d, want 1/4242", mgr.getCalls, mgr.getPID)
+		}
+		if mgr.mainCalls != 1 || len(mgr.mainPaths) != 1 || mgr.mainPaths[0] != demoUnitPath {
+			t.Fatalf("GetServiceMainPID calls/paths = %d/%v, want 1/[%s]", mgr.mainCalls, mgr.mainPaths, demoUnitPath)
+		}
+		if !mgr.closed {
+			t.Fatal("manager connection not closed")
+		}
+	})
+
+	cases := []struct {
+		name        string
+		setup       func(*restartFakeFactory, *restartFakeManager)
+		target      func(model.UnitTarget) model.UnitTarget
+		wantState   model.DataState
+		wantReason  string
+		wantFactory bool
+		wantClosed  bool
+	}{
+		{
+			name: "mismatched unit",
+			setup: func(_ *restartFakeFactory, m *restartFakeManager) {
+				m.unitPath = "/org/freedesktop/systemd1/unit/other_2eservice"
+			},
+			wantState:   model.Denied,
+			wantReason:  "unit mismatch",
+			wantFactory: true,
+			wantClosed:  true,
+		},
+		{
+			name:        "mismatched main pid",
+			setup:       func(_ *restartFakeFactory, m *restartFakeManager) { m.mainPIDs = []int{9999} },
+			wantState:   model.Denied,
+			wantReason:  "main pid mismatch",
+			wantFactory: true,
+			wantClosed:  true,
+		},
+		{
+			name: "non-service unit",
+			setup: func(_ *restartFakeFactory, m *restartFakeManager) {
+				m.unitPath = "/org/freedesktop/systemd1/unit/demo_2escope"
+			},
+			wantState:   model.Denied,
+			wantReason:  "unit mismatch",
+			wantFactory: true,
+			wantClosed:  true,
+		},
+		{
+			name: "missing unit",
+			setup: func(_ *restartFakeFactory, m *restartFakeManager) {
+				m.unitErr = dbus.Error{
+					Name: "org.freedesktop.systemd1.NoSuchProcess",
+					Body: []any{"secret-missing-detail"},
+				}
+			},
+			wantState:   model.Unavailable,
+			wantReason:  "unit unavailable",
+			wantFactory: true,
+			wantClosed:  true,
+		},
+		{
+			name: "permission denied",
+			setup: func(_ *restartFakeFactory, m *restartFakeManager) {
+				m.unitErr = dbus.Error{
+					Name: "org.freedesktop.DBus.Error.AccessDenied",
+					Body: []any{"secret-denied-detail"},
+				}
+			},
+			wantState:   model.Denied,
+			wantReason:  "permission denied",
+			wantFactory: true,
+			wantClosed:  true,
+		},
+		{
+			name: "manager mismatch",
+			target: func(target model.UnitTarget) model.UnitTarget {
+				target.Manager = model.UnitManagerUser
+				return target
+			},
+			wantState:  model.Denied,
+			wantReason: "unit manager mismatch",
+		},
+		{
+			name: "invalid target",
+			target: func(target model.UnitTarget) model.UnitTarget {
+				target.Unit = "bad\n.service"
+				return target
+			},
+			wantState:  model.Denied,
+			wantReason: "invalid unit target",
+		},
+		{
+			name: "factory failure",
+			setup: func(f *restartFakeFactory, _ *restartFakeManager) {
+				f.systemErr = errors.New("raw sensitive failure")
+			},
+			wantState:   model.Unavailable,
+			wantReason:  "systemd unavailable",
+			wantFactory: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &restartFakeManager{unitPath: demoUnitPath, mainPIDs: []int{4242}}
+			factory := &restartFakeFactory{system: mgr}
+			if tc.setup != nil {
+				tc.setup(factory, mgr)
+			}
+			r := newTestRestarter(factory, model.UnitManagerSystem)
+			target := restartTarget(model.UnitManagerSystem)
+			if tc.target != nil {
+				target = tc.target(target)
+			}
+
+			verification := r.VerifyService(context.Background(), target)
+			if verification.State != tc.wantState {
+				t.Fatalf("State = %v (%s), want %v", verification.State, verification.Reason, tc.wantState)
+			}
+			if verification.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q", verification.Reason, tc.wantReason)
+			}
+			if strings.Contains(verification.Reason, "secret") || strings.Contains(verification.Reason, "raw sensitive") {
+				t.Fatalf("Reason leaks raw error text: %q", verification.Reason)
+			}
+			if mgr.restart != 0 {
+				t.Fatalf("RestartUnit calls = %d, want 0", mgr.restart)
+			}
+			if !tc.wantFactory && (factory.systemCalls != 0 || factory.userCalls != 0) {
+				t.Fatalf("factory calls system=%d user=%d, want 0/0", factory.systemCalls, factory.userCalls)
+			}
+			if tc.wantFactory && (factory.systemCalls != 1 || factory.userCalls != 0) {
+				t.Fatalf("factory calls system=%d user=%d, want 1/0", factory.systemCalls, factory.userCalls)
+			}
+			if tc.wantClosed && !mgr.closed {
+				t.Fatal("manager connection not closed")
+			}
+		})
+	}
+
+	t.Run("cancelled before lookup", func(t *testing.T) {
+		mgr := &restartFakeManager{unitPath: demoUnitPath, mainPIDs: []int{4242}}
+		factory := &restartFakeFactory{system: mgr}
+		r := newTestRestarter(factory, model.UnitManagerSystem)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		verification := r.VerifyService(ctx, restartTarget(model.UnitManagerSystem))
+		if verification.State != model.Incomplete || verification.Reason != "cancelled" {
+			t.Fatalf("verification = %+v, want Incomplete cancelled", verification)
+		}
+		if factory.systemCalls != 0 || factory.userCalls != 0 {
+			t.Fatalf("factory called for cancelled verification: system=%d user=%d", factory.systemCalls, factory.userCalls)
+		}
+		if mgr.restart != 0 {
+			t.Fatalf("RestartUnit calls = %d, want 0", mgr.restart)
+		}
+	})
+
+	t.Run("restarter rejects wrong fixed manager", func(t *testing.T) {
+		mgr := &restartFakeManager{unitPath: demoUnitPath, mainPIDs: []int{4242}}
+		factory := &restartFakeFactory{user: mgr}
+		r := newTestRestarter(factory, model.UnitManagerUser)
+		verification := r.VerifyService(context.Background(), restartTarget(model.UnitManagerSystem))
+		if verification.State != model.Denied || verification.Reason != "unit manager mismatch" {
+			t.Fatalf("verification = %+v, want Denied unit manager mismatch", verification)
+		}
+		if factory.userCalls != 0 || factory.systemCalls != 0 || mgr.restart != 0 {
+			t.Fatalf("wrong fixed manager touched factory/restart: user=%d system=%d restart=%d", factory.userCalls, factory.systemCalls, mgr.restart)
+		}
+	})
+}
+
+func TestRestarterVerifyServiceNilReceiverIsUnavailable(t *testing.T) {
+	var r *dbusRestarter
+	verification := r.VerifyService(context.Background(), restartTarget(model.UnitManagerSystem))
+	if verification.State != model.Unavailable || verification.Reason != "systemd unavailable" {
+		t.Fatalf("verification = %+v, want Unavailable systemd unavailable", verification)
+	}
+}
+
 func TestRestarterVerifiesUnitAndMainPIDBeforeRestart(t *testing.T) {
 	cases := []struct {
 		name      string

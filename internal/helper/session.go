@@ -14,6 +14,7 @@ import (
 	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/procfs"
+	"github.com/mmgghh/process-manager/internal/systemd"
 )
 
 const captureSessionGrace = 20 * time.Second
@@ -94,6 +95,7 @@ type session struct {
 	actionUnitTarget      *model.UnitTarget
 	actionContainerTarget *model.ContainerTarget
 	actionExecuted        bool
+	unitRestarter         systemd.Restarter
 
 	netnsFD    int
 	netnsInode uint64

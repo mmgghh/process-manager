@@ -311,6 +311,28 @@ func TestHelperActionFailuresContainNoUntrustedText(t *testing.T) {
 		}
 	})
 
+	t.Run("unit verification failure", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			verify:    systemd.ServiceVerification{State: model.Denied, Reason: sentinel + "/\n\x1b"},
+			verifySet: true,
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		_, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		if rerr == nil || rerr.Code != access.CodeOutOfScope {
+			t.Fatalf("unit verification failure error = %v, want out_of_scope", rerr)
+		}
+		if unsafe(rerr.Message) {
+			t.Fatalf("unit verification message leaked untrusted text: %q", rerr.Message)
+		}
+		pidfd := h.lastPidFD(100)
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("unit verification failure did not release pidfd")
+		}
+	})
+
 	t.Run("forged execute params", func(t *testing.T) {
 		h := newHarness(t)
 		target := t7UnitTarget(h, model.UnitManagerSystem)

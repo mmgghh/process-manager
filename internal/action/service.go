@@ -170,5 +170,5 @@ func (s *Service) openFailure(kind model.ActionKind, err error) model.ActionResu
 
 func (s *Service) failure(kind model.ActionKind, state model.DataState, reason string) model.ActionResult {
 	now := s.now()
-	return rejectedResult(kind, state, reason, now)
+	return RejectedResult(kind, state, reason, now)
 }

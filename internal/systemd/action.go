@@ -28,8 +28,25 @@ type RestartObservation struct {
 	MainPID    int
 }
 
-// Restarter restarts one pinned systemd service through a fixed manager route.
+// ServiceVerification is the typed result of non-mutating unit/MainPID
+// ownership verification through a restarter's fixed manager route. State is
+// Measured only when the target unit is a .service unit currently owned by the
+// target's MainProcess.
+type ServiceVerification struct {
+	State      model.DataState
+	Reason     string
+	ObservedAt time.Time
+}
+
+// Verifier verifies unit/MainPID ownership without mutating or restarting.
+type Verifier interface {
+	VerifyService(ctx context.Context, target model.UnitTarget) ServiceVerification
+}
+
+// Restarter verifies and restarts one pinned systemd service through a fixed
+// manager route.
 type Restarter interface {
+	Verifier
 	RestartService(ctx context.Context, target model.UnitTarget) RestartObservation
 }
 
@@ -72,58 +89,11 @@ func (r *dbusRestarter) RestartService(ctx context.Context, target model.UnitTar
 	fail := func(state model.DataState, reason string) RestartObservation {
 		return RestartObservation{State: state, Reason: reason, ObservedAt: now()}
 	}
-	if r == nil || r.factory == nil {
-		return fail(model.Unavailable, "systemd unavailable")
-	}
-	if ctx.Err() != nil {
-		return fail(model.Incomplete, "cancelled")
-	}
-	if err := target.Validate(); err != nil {
-		return fail(model.Denied, "invalid unit target")
-	}
-	if target.Manager != r.manager {
-		return fail(model.Denied, "unit manager mismatch")
-	}
-	if ctx.Err() != nil {
-		return fail(model.Incomplete, "cancelled")
-	}
-
-	var mgr dbusManager
-	var err error
-	switch r.manager {
-	case model.UnitManagerSystem:
-		mgr, err = r.factory.System(ctx)
-	case model.UnitManagerUser:
-		mgr, err = r.factory.User(ctx)
-	default:
-		return fail(model.Denied, "unit manager mismatch")
-	}
-	if err != nil {
-		state, reason := mapSystemdError(err)
+	mgr, path, state, reason := r.verifyTarget(ctx, target)
+	if state != model.Measured {
 		return fail(state, reason)
-	}
-	if mgr == nil {
-		return fail(model.Unavailable, "systemd unavailable")
 	}
 	defer func() { _ = mgr.Close() }()
-
-	path, err := mgr.GetUnitByPID(ctx, target.MainProcess.PID)
-	if err != nil {
-		state, reason := mapSystemdError(err)
-		return fail(state, reason)
-	}
-	unit, unitType, ok := parseUnitPath(path)
-	if !ok || unitType != "service" || unit != target.Unit {
-		return fail(model.Denied, "unit mismatch")
-	}
-	mainPID, err := mgr.GetServiceMainPID(ctx, path)
-	if err != nil {
-		state, reason := mapSystemdError(err)
-		return fail(state, reason)
-	}
-	if mainPID <= 0 || mainPID != target.MainProcess.PID {
-		return fail(model.Denied, "main pid mismatch")
-	}
 	if ctx.Err() != nil {
 		return fail(model.Incomplete, "cancelled")
 	}
@@ -173,6 +143,100 @@ func (r *dbusRestarter) RestartService(ctx context.Context, target model.UnitTar
 			timer.Reset(interval)
 		}
 	}
+}
+
+// VerifyService verifies unit/MainPID ownership without mutating systemd.
+func (r *dbusRestarter) VerifyService(ctx context.Context, target model.UnitTarget) ServiceVerification {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now
+	if r != nil && r.now != nil {
+		now = r.now
+	}
+	mgr, _, state, reason := r.verifyTarget(ctx, target)
+	if mgr != nil {
+		_ = mgr.Close()
+	}
+	if state == model.Measured && ctx.Err() != nil {
+		state, reason = model.Incomplete, "cancelled"
+	}
+	if state != model.Measured {
+		if !state.Valid() {
+			state = model.Incomplete
+		}
+		if reason == "" {
+			reason = "unit verification failed"
+		}
+		return ServiceVerification{State: state, Reason: reason, ObservedAt: now()}
+	}
+	return ServiceVerification{State: model.Measured, ObservedAt: now()}
+}
+
+// verifyTarget connects to the restarter's fixed manager route and confirms
+// target.Unit is a service unit whose MainPID equals target.MainProcess.PID.
+// On success it returns the open manager (caller closes) and unit object path;
+// on failure the manager is closed and typed state/reason describe the safe
+// rejection without mutating systemd.
+func (r *dbusRestarter) verifyTarget(ctx context.Context, target model.UnitTarget) (dbusManager, string, model.DataState, string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r == nil || r.factory == nil {
+		return nil, "", model.Unavailable, "systemd unavailable"
+	}
+	if ctx.Err() != nil {
+		return nil, "", model.Incomplete, "cancelled"
+	}
+	if err := target.Validate(); err != nil {
+		return nil, "", model.Denied, "invalid unit target"
+	}
+	if target.Manager != r.manager {
+		return nil, "", model.Denied, "unit manager mismatch"
+	}
+	if ctx.Err() != nil {
+		return nil, "", model.Incomplete, "cancelled"
+	}
+
+	var mgr dbusManager
+	var err error
+	switch r.manager {
+	case model.UnitManagerSystem:
+		mgr, err = r.factory.System(ctx)
+	case model.UnitManagerUser:
+		mgr, err = r.factory.User(ctx)
+	default:
+		return nil, "", model.Denied, "unit manager mismatch"
+	}
+	if err != nil {
+		state, reason := mapSystemdError(err)
+		return nil, "", state, reason
+	}
+	if mgr == nil {
+		return nil, "", model.Unavailable, "systemd unavailable"
+	}
+	fail := func(state model.DataState, reason string) (dbusManager, string, model.DataState, string) {
+		_ = mgr.Close()
+		return nil, "", state, reason
+	}
+	path, err := mgr.GetUnitByPID(ctx, target.MainProcess.PID)
+	if err != nil {
+		state, reason := mapSystemdError(err)
+		return fail(state, reason)
+	}
+	unit, unitType, ok := parseUnitPath(path)
+	if !ok || unitType != "service" || unit != target.Unit {
+		return fail(model.Denied, "unit mismatch")
+	}
+	mainPID, err := mgr.GetServiceMainPID(ctx, path)
+	if err != nil {
+		state, reason := mapSystemdError(err)
+		return fail(state, reason)
+	}
+	if mainPID <= 0 || mainPID != target.MainProcess.PID {
+		return fail(model.Denied, "main pid mismatch")
+	}
+	return mgr, path, model.Measured, ""
 }
 
 func mapSystemdError(err error) (model.DataState, string) {

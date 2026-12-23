@@ -65,7 +65,7 @@ func ProcessSignal(ctx context.Context, target model.ProcessTarget, fd PIDFD, op
 	opts = normalizeSignalOptions(opts)
 	now := opts.Now
 	fail := func(state model.DataState, reason string) model.ActionResult {
-		return rejectedResult(model.ActionSignalProcess, state, reason, now())
+		return RejectedResult(model.ActionSignalProcess, state, reason, now())
 	}
 
 	if ctx == nil {
@@ -179,7 +179,10 @@ func nonEmptyReason(reason, fallback string) string {
 	return reason
 }
 
-func rejectedResult(kind model.ActionKind, state model.DataState, reason string, observedAt time.Time) model.ActionResult {
+// RejectedResult builds the typed result for an action rejected before any
+// mutation, with an independent not-observed presence (or exited presence when
+// the rejection state is Exited).
+func RejectedResult(kind model.ActionKind, state model.DataState, reason string, observedAt time.Time) model.ActionResult {
 	presenceState := model.Incomplete
 	presenceReason := "not observed"
 	if state == model.Exited {

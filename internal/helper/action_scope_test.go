@@ -541,11 +541,33 @@ func TestHelperSignalUsesSafeErrorMessages(t *testing.T) {
 }
 
 type fakeUnitActionRestarter struct {
-	mu      sync.Mutex
-	calls   int
-	targets []model.UnitTarget
-	obs     systemd.RestartObservation
-	onCall  func()
+	mu            sync.Mutex
+	calls         int
+	targets       []model.UnitTarget
+	obs           systemd.RestartObservation
+	onCall        func()
+	verifyCalls   int
+	verifyTargets []model.UnitTarget
+	verify        systemd.ServiceVerification
+	verifySet     bool
+	verifyOnCall  func()
+}
+
+func (f *fakeUnitActionRestarter) VerifyService(ctx context.Context, target model.UnitTarget) systemd.ServiceVerification {
+	f.mu.Lock()
+	f.verifyCalls++
+	f.verifyTargets = append(f.verifyTargets, target)
+	hook := f.verifyOnCall
+	verification := f.verify
+	set := f.verifySet
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if !set {
+		return systemd.ServiceVerification{State: model.Measured}
+	}
+	return verification
 }
 
 func (f *fakeUnitActionRestarter) RestartService(ctx context.Context, target model.UnitTarget) systemd.RestartObservation {
@@ -565,6 +587,12 @@ func (f *fakeUnitActionRestarter) snapshot() (int, []model.UnitTarget) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls, append([]model.UnitTarget(nil), f.targets...)
+}
+
+func (f *fakeUnitActionRestarter) verifySnapshot() (int, []model.UnitTarget) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.verifyCalls, append([]model.UnitTarget(nil), f.verifyTargets...)
 }
 
 type fakeContainerActionRestarter struct {
@@ -707,6 +735,140 @@ func TestHelperActionRejectsUserManagerUnit(t *testing.T) {
 	}
 }
 
+func TestHelperUnitActionVerifiesUnitOwnershipBeforePublishingScope(t *testing.T) {
+	const sentinel = "UNIT_VERIFY_SECRET_SENTINEL_4f2d"
+	ctx := context.Background()
+	cases := []struct {
+		name         string
+		verification systemd.ServiceVerification
+		wantCode     string
+		wantMessage  string
+	}{
+		{
+			name:         "unit mismatch",
+			verification: systemd.ServiceVerification{State: model.Denied, Reason: "unit mismatch"},
+			wantCode:     access.CodeOutOfScope,
+			wantMessage:  "unit mismatch",
+		},
+		{
+			name:         "main pid mismatch",
+			verification: systemd.ServiceVerification{State: model.Denied, Reason: "main pid mismatch"},
+			wantCode:     access.CodeOutOfScope,
+			wantMessage:  "main process mismatch",
+		},
+		{
+			name:         "permission denied",
+			verification: systemd.ServiceVerification{State: model.Denied, Reason: "permission denied"},
+			wantCode:     access.CodeOutOfScope,
+			wantMessage:  "unit permission denied",
+		},
+		{
+			name:         "missing unit",
+			verification: systemd.ServiceVerification{State: model.Unavailable, Reason: "unit unavailable"},
+			wantCode:     access.CodeOutOfScope,
+			wantMessage:  "unit unavailable",
+		},
+		{
+			name:         "systemd unavailable",
+			verification: systemd.ServiceVerification{State: model.Unavailable, Reason: "systemd unavailable"},
+			wantCode:     access.CodeUnavailable,
+			wantMessage:  "unit service unavailable",
+		},
+		{
+			name:         "cancelled",
+			verification: systemd.ServiceVerification{State: model.Incomplete, Reason: "cancelled"},
+			wantCode:     access.CodeCanceled,
+			wantMessage:  "request cancelled",
+		},
+		{
+			name:         "untrusted reason not echoed",
+			verification: systemd.ServiceVerification{State: model.Denied, Reason: sentinel + "/\n\x1b"},
+			wantCode:     access.CodeOutOfScope,
+			wantMessage:  "unit verification failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			target := t7UnitTarget(h, model.UnitManagerSystem)
+			restarter := &fakeUnitActionRestarter{
+				verify:    tc.verification,
+				verifySet: true,
+				obs:       systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+			}
+			factoryCalls := 0
+			deps := t4ActionDeps(h)
+			deps.UnitActionRestarter = func() systemd.Restarter {
+				factoryCalls++
+				return restarter
+			}
+			sess, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), deps)
+			if rerr == nil {
+				_ = sess.Close()
+				t.Fatal("scope published despite failed unit verification")
+			}
+			if rerr.Code != tc.wantCode || rerr.Message != tc.wantMessage {
+				t.Fatalf("OpenScope error = %q/%q, want %q/%q", rerr.Code, rerr.Message, tc.wantCode, tc.wantMessage)
+			}
+			for _, text := range []string{rerr.Code, rerr.Message} {
+				if strings.Contains(text, sentinel) || strings.Contains(text, "/") || strings.Contains(text, "\n") || strings.Contains(text, "\x1b") {
+					t.Fatalf("verification rejection leaked untrusted text: %q", text)
+				}
+			}
+			if factoryCalls != 1 {
+				t.Fatalf("UnitActionRestarter factory calls = %d, want 1", factoryCalls)
+			}
+			verifyCalls, verifyTargets := restarter.verifySnapshot()
+			if verifyCalls != 1 || len(verifyTargets) != 1 || verifyTargets[0] != target {
+				t.Fatalf("VerifyService calls/targets = %d %+v, want 1 %+v", verifyCalls, verifyTargets, target)
+			}
+			if calls, _ := restarter.snapshot(); calls != 0 {
+				t.Fatalf("RestartService called %d times for failed verification, want 0", calls)
+			}
+			pidfd := h.lastPidFD(100)
+			if pidfd == nil || !pidfd.isClosed() {
+				t.Fatal("failed unit verification did not release pinned pidfd")
+			}
+		})
+	}
+
+	t.Run("restarter unavailable", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return nil }
+		_, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		if rerr == nil || rerr.Code != access.CodeUnavailable || rerr.Message != "unit restarter unavailable" {
+			t.Fatalf("OpenScope error = %v, want unavailable unit restarter unavailable", rerr)
+		}
+		pidfd := h.lastPidFD(100)
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("unavailable unit restarter did not release pinned pidfd")
+		}
+	})
+
+	t.Run("process exits during verification", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{}
+		restarter.verifyOnCall = func() {
+			if fd := h.lastPidFD(100); fd != nil {
+				fd.setExited(true)
+			}
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		_, rerr := OpenScope(ctx, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		if rerr == nil || rerr.Code != access.CodeOutOfScope || rerr.Message != "process exited" {
+			t.Fatalf("OpenScope error = %v, want out_of_scope process exited", rerr)
+		}
+		pidfd := h.lastPidFD(100)
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("post-verification exit did not release pinned pidfd")
+		}
+	})
+}
+
 func TestHelperUnitActionPinsMainProcessAndRevalidates(t *testing.T) {
 	ctx := context.Background()
 	t.Run("pins and passes validated target", func(t *testing.T) {
@@ -724,6 +886,10 @@ func TestHelperUnitActionPinsMainProcessAndRevalidates(t *testing.T) {
 		}
 		if pidfd.isClosed() {
 			t.Fatal("unit action open closed pinned pidfd before execute")
+		}
+		verifyCalls, verifyTargets := restarter.verifySnapshot()
+		if verifyCalls != 1 || len(verifyTargets) != 1 || verifyTargets[0] != target {
+			t.Fatalf("VerifyService calls/targets = %d %+v, want 1 %+v", verifyCalls, verifyTargets, target)
 		}
 		if calls, _ := restarter.snapshot(); calls != 0 {
 			t.Fatalf("RestartService called %d times before action.execute, want 0", calls)
