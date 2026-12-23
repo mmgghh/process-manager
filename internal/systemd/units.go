@@ -21,6 +21,7 @@ type Resolver interface {
 type dbusManager interface {
 	GetUnitByPID(ctx context.Context, pid int) (string, error)
 	GetServiceMainPID(ctx context.Context, objectPath string) (int, error)
+	RestartUnit(ctx context.Context, unit, mode string) error
 	Close() error
 }
 
@@ -443,6 +444,25 @@ func (m *connManager) GetServiceMainPID(ctx context.Context, objectPath string) 
 	default:
 		return 0, errors.New("systemd: invalid main pid property")
 	}
+}
+
+func (m *connManager) RestartUnit(ctx context.Context, unit, mode string) error {
+	if !validRestartUnitName(unit) {
+		return errors.New("systemd: invalid unit name")
+	}
+	if mode != restartModeReplace {
+		return errors.New("systemd: invalid restart mode")
+	}
+	call := m.conn.Object("org.freedesktop.systemd1", dbus.ObjectPath("/org/freedesktop/systemd1")).
+		CallWithContext(ctx, "org.freedesktop.systemd1.Manager.RestartUnit", 0, unit, mode)
+	if call.Err != nil {
+		return call.Err
+	}
+	var job dbus.ObjectPath
+	if err := call.Store(&job); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *connManager) Close() error {

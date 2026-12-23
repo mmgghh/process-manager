@@ -33,6 +33,7 @@ type Options struct {
 	OpenPIDFD      func(int) (PIDFD, error)
 	Observe        func(context.Context, procfs.Root, int, string) model.ProcessPresence
 	ReadUID        func(procfs.Root, int) (uint32, model.DataState, string)
+	UnitRestarter  UnitRestarter
 }
 
 // Service executes local actions without invoking the elevated helper.
@@ -45,6 +46,7 @@ type Service struct {
 	openPIDFD      func(int) (PIDFD, error)
 	observe        func(context.Context, procfs.Root, int, string) model.ProcessPresence
 	readUID        func(procfs.Root, int) (uint32, model.DataState, string)
+	unitRestarter  UnitRestarter
 }
 
 func defaultEUID() uint32 {
@@ -91,6 +93,7 @@ func NewService(opts Options) *Service {
 		openPIDFD:      opts.OpenPIDFD,
 		observe:        opts.Observe,
 		readUID:        opts.ReadUID,
+		unitRestarter:  opts.UnitRestarter,
 	}
 }
 
@@ -107,11 +110,15 @@ func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.A
 	if req.Elevation != model.ActionElevationLocal {
 		return s.failure(req.Kind, model.Denied, "helper elevation required"), nil
 	}
-	if req.Kind != model.ActionSignalProcess {
-		return model.ActionResult{}, fmt.Errorf("action: unsupported action kind")
-	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	switch req.Kind {
+	case model.ActionRestartUnit:
+		return s.executeUnitRestart(ctx, *req.Unit), nil
+	case model.ActionSignalProcess:
+	default:
+		return model.ActionResult{}, fmt.Errorf("action: unsupported action kind")
 	}
 	target := *req.Process
 	if target.UID != s.euid() {
@@ -123,7 +130,7 @@ func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.A
 
 	fd, err := s.openPIDFD(target.Process.PID)
 	if err != nil {
-		return s.openFailure(err), nil
+		return s.openFailure(model.ActionSignalProcess, err), nil
 	}
 	if fd == nil {
 		return s.failure(model.ActionSignalProcess, model.Incomplete, "pidfd unavailable"), nil
@@ -144,14 +151,14 @@ func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.A
 	}), nil
 }
 
-func (s *Service) openFailure(err error) model.ActionResult {
+func (s *Service) openFailure(kind model.ActionKind, err error) model.ActionResult {
 	switch {
 	case errors.Is(err, processctl.ErrProcessExited), errors.Is(err, unix.ESRCH):
-		return s.failure(model.ActionSignalProcess, model.Exited, "process exited")
+		return s.failure(kind, model.Exited, "process exited")
 	case errors.Is(err, processctl.ErrPermission), errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
-		return s.failure(model.ActionSignalProcess, model.Denied, "permission denied")
+		return s.failure(kind, model.Denied, "permission denied")
 	default:
-		return s.failure(model.ActionSignalProcess, model.Incomplete, "pidfd unavailable")
+		return s.failure(kind, model.Incomplete, "pidfd unavailable")
 	}
 }
 

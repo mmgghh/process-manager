@@ -47,6 +47,13 @@ func (m *fakeManager) GetServiceMainPID(ctx context.Context, objectPath string) 
 	return m.mainPID, nil
 }
 
+func (m *fakeManager) RestartUnit(ctx context.Context, unit, mode string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (m *fakeManager) Close() error {
 	m.closed = true
 	return nil
