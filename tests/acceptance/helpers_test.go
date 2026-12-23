@@ -36,6 +36,21 @@ const (
 	acceptanceContainerPt = 18080
 )
 
+func validAcceptanceRunID(runID string) bool {
+	if runID == "" || len(runID) > 64 {
+		return false
+	}
+	for i, r := range runID {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case i > 0 && (r == '.' || r == '_' || r == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func gateRequested(name string) bool {
 	v := strings.TrimSpace(os.Getenv(name))
 	return v != "" && v != "0"
@@ -1020,8 +1035,13 @@ func startDockerWorkload(t *testing.T, socketPath string) *dockerWorkload {
 	if out, err := dockerCLI(socketPath, 15*time.Second, "image", "inspect", image); err != nil {
 		t.Fatalf("live Docker image %s must be available locally (no implicit pull): %v: %s", image, err, out)
 	}
-	runID := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
-	name := "pm-accept-" + runID
+	runID := strings.TrimSpace(os.Getenv("PM_TEST_RUN_ID"))
+	if runID == "" {
+		runID = fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
+	} else if !validAcceptanceRunID(runID) {
+		t.Fatalf("PM_TEST_RUN_ID=%q contains unsupported characters", runID)
+	}
+	name := fmt.Sprintf("pm-accept-%s-%d", runID, time.Now().UnixNano()%1_000_000_000)
 	py := `import socket,threading
 def tcp():
  s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("0.0.0.0",18080));s.listen(16)
@@ -1057,6 +1077,20 @@ udp()`
 		t.Fatalf("docker create returned invalid container ID %q", containerID)
 	}
 	registerContainerCleanup(t, socketPath, containerID, runID)
+	if logPath := strings.TrimSpace(os.Getenv("PM_TEST_CONTAINER_LOG")); logPath != "" {
+		line := fmt.Sprintf("id\t%s\trun_id\t%s\tsocket\t%s\n", containerID, runID, socketPath)
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatalf("open PM_TEST_CONTAINER_LOG %s: %v", logPath, err)
+		}
+		if _, err := f.WriteString(line); err != nil {
+			_ = f.Close()
+			t.Fatalf("write PM_TEST_CONTAINER_LOG %s: %v", logPath, err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatalf("close PM_TEST_CONTAINER_LOG %s: %v", logPath, err)
+		}
+	}
 	if out, err := dockerCLI(socketPath, 30*time.Second, "start", containerID); err != nil {
 		t.Fatalf("docker start %s failed: %v: %s", containerID, err, out)
 	}

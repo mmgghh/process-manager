@@ -1,0 +1,315 @@
+name: Live Docker
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.26.12'
+
+jobs:
+  # Required AT19/AT11 gate: GitHub-hosted Ubuntu runner with standard Docker.
+  standard-docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Pre-pull controlled workload image
+        run: |
+          if ! docker image inspect python:3.12-slim >/dev/null 2>&1; then
+            docker pull python:3.12-slim
+          fi
+      - name: Standard Docker mode assertion + live lookup
+        id: live
+        continue-on-error: true
+        run: |
+          bash scripts/ci-live-docker.sh \
+            --mode standard \
+            --socket /var/run/docker.sock \
+            --image python:3.12-slim \
+            --env-id ubuntu-standard-docker \
+            --out-dir artifacts/live-docker
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile standard-docker \
+            --stream "standard-docker=$PWD/artifacts/live-docker/acceptance.json" \
+            --metadata "$PWD/artifacts/live-docker/metadata.json" \
+            --environment "job=standard-docker" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-standard-docker
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  # Required AT19/AT11/AT15 rootless gate. Runner prerequisites (provisioned
+  # outside the repo): Debian 13 VM or self-hosted runner labelled
+  # [self-hosted, linux, x64, debian-13, rootless-docker] with a non-root
+  # runner account, controlled passwordless sudo for setup/cleanup, and
+  # rootless Docker accessible at DOCKER_HOST or /run/user/<uid>/docker.sock.
+  rootless-docker:
+    runs-on: [self-hosted, linux, x64, debian-13, rootless-docker]
+    timeout-minutes: 45
+    steps:
+      - name: Verify Debian 13 runner and controlled sudo
+        id: preflight
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          [[ "${ID:-}" == "debian" && "${VERSION_ID:-}" == 13* ]] || {
+            echo "rootless-docker runner must be Debian 13 (got ${PRETTY_NAME:-unknown})" >&2
+            exit 1
+          }
+          [[ "$(id -u)" -ne 0 ]] || {
+            echo "rootless-docker runner must execute as a non-root account" >&2
+            exit 1
+          }
+          command -v sudo >/dev/null 2>&1 || { echo "sudo is required" >&2; exit 1; }
+          sudo -n true || { echo "controlled passwordless sudo is required" >&2; exit 1; }
+          command -v docker >/dev/null 2>&1 || { echo "docker CLI is required" >&2; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install build and live capture dependencies
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends \
+            ca-certificates curl git tar gzip python3 make procps \
+            debhelper dpkg-dev lintian shellcheck sudo bpftrace
+      - name: Populate module cache for offline vendored build
+        run: |
+          GOFLAGS='' GOTOOLCHAIN=local go mod download
+      - name: Rootless Docker mode assertion, lookup, helper, and live capture
+        id: live
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          socket="${DOCKER_HOST:-}"
+          if [[ -n "$socket" ]]; then
+            socket="${socket#unix://}"
+          else
+            socket="/run/user/$(id -u)/docker.sock"
+          fi
+          cleanup() {
+            local cleanup_rc=$?
+            trap - EXIT INT TERM
+            set +e
+            sudo -n rm -f /etc/sudoers.d/zz-process-manager-ci >/dev/null 2>&1
+            sudo -n apt-get purge -y process-manager-helper >/dev/null 2>&1
+            sudo -n apt-get purge -y process-manager >/dev/null 2>&1
+            sudo -n rm -f /etc/sudoers.d/process-manager >/dev/null 2>&1
+            exit "$cleanup_rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -p artifacts
+          bash scripts/build-deb.sh
+          version="$(dpkg-parsechangelog -S Version)"
+          arch="$(dpkg --print-architecture)"
+          sudo -n apt-get install -y --no-install-recommends \
+            "$PWD/dist/process-manager_${version}_${arch}.deb" \
+            "$PWD/dist/process-manager-helper_${version}_${arch}.deb"
+          printf '%s\n' \
+            'Defaults!/usr/libexec/process-manager/helper !use_pty' \
+            '%sudo ALL=(root) NOPASSWD: /usr/libexec/process-manager/helper ""' |
+            sudo -n tee /etc/sudoers.d/zz-process-manager-ci >/dev/null
+          sudo -n chown root:root /etc/sudoers.d/zz-process-manager-ci
+          sudo -n chmod 0440 /etc/sudoers.d/zz-process-manager-ci
+          sudo -n /usr/sbin/visudo -cf /etc/sudoers.d/zz-process-manager-ci >/dev/null
+          if ! DOCKER_HOST="unix://$socket" docker image inspect python:3.12-slim >/dev/null 2>&1; then
+            DOCKER_HOST="unix://$socket" docker pull python:3.12-slim
+          fi
+          bash scripts/ci-live-docker.sh \
+            --mode rootless \
+            --socket "$socket" \
+            --image python:3.12-slim \
+            --capture \
+            --helper \
+            --env-id debian13-rootless-docker \
+            --out-dir artifacts/live-docker
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile rootless-docker \
+            --profile live-helper \
+            --profile live-capture \
+            --stream "rootless-docker=$PWD/artifacts/live-docker/acceptance.json" \
+            --metadata "$PWD/artifacts/live-docker/metadata.json" \
+            --environment "job=rootless-docker" \
+            --environment "runner=self-hosted-debian13-rootless-docker" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-rootless-docker
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  # Required real-helper/package gate on Debian 13 with controlled sudo.
+  # Runner prerequisites: [self-hosted, linux, x64, debian-13, controlled-sudo],
+  # non-root runner account with passwordless sudo for setup/cleanup.
+  debian13-helper-live:
+    runs-on: [self-hosted, linux, x64, debian-13, controlled-sudo]
+    timeout-minutes: 30
+    steps:
+      - name: Verify Debian 13 runner and controlled sudo
+        id: preflight
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          [[ "${ID:-}" == "debian" && "${VERSION_ID:-}" == 13* ]] || {
+            echo "debian13-helper-live runner must be Debian 13 (got ${PRETTY_NAME:-unknown})" >&2
+            exit 1
+          }
+          [[ "$(id -u)" -ne 0 ]] || {
+            echo "debian13-helper-live runner must execute as a non-root account" >&2
+            exit 1
+          }
+          sudo -n true || { echo "controlled passwordless sudo is required" >&2; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install build dependencies
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends \
+            ca-certificates curl git tar gzip python3 make procps \
+            debhelper dpkg-dev lintian shellcheck sudo
+      - name: Populate module cache for offline vendored build
+        run: |
+          GOFLAGS='' GOTOOLCHAIN=local go mod download
+      - name: Install helper package and run real helper acceptance
+        id: helper
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          cleanup() {
+            local cleanup_rc=$?
+            trap - EXIT INT TERM
+            set +e
+            sudo -n rm -f /etc/sudoers.d/zz-process-manager-ci >/dev/null 2>&1
+            sudo -n apt-get purge -y process-manager-helper >/dev/null 2>&1
+            sudo -n apt-get purge -y process-manager >/dev/null 2>&1
+            sudo -n rm -f /etc/sudoers.d/process-manager >/dev/null 2>&1
+            exit "$cleanup_rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          mkdir -p artifacts
+          bash scripts/build-deb.sh
+          version="$(dpkg-parsechangelog -S Version)"
+          arch="$(dpkg --print-architecture)"
+          sudo -n apt-get install -y --no-install-recommends \
+            "$PWD/dist/process-manager_${version}_${arch}.deb" \
+            "$PWD/dist/process-manager-helper_${version}_${arch}.deb"
+          printf '%s\n' \
+            'Defaults!/usr/libexec/process-manager/helper !use_pty' \
+            '%sudo ALL=(root) NOPASSWD: /usr/libexec/process-manager/helper ""' |
+            sudo -n tee /etc/sudoers.d/zz-process-manager-ci >/dev/null
+          sudo -n chown root:root /etc/sudoers.d/zz-process-manager-ci
+          sudo -n chmod 0440 /etc/sudoers.d/zz-process-manager-ci
+          sudo -n /usr/sbin/visudo -cf /etc/sudoers.d/zz-process-manager-ci >/dev/null
+          PM_TEST_HELPER=1 \
+          PM_ACCEPTANCE_JSON_OUT="$PWD/artifacts/helper-live.json" \
+            bash scripts/acceptance.sh
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile live-helper \
+            --stream "helper-live=$PWD/artifacts/helper-live.json" \
+            --mode-assertion "controlled-sudo=${{ steps.preflight.outcome }}" \
+            --env-combo "debian13-helper-live=${{ steps.helper.outcome }}" \
+            --command "acceptance=${{ steps.helper.outcome }}:live_helper" \
+            --environment "job=debian13-helper-live" \
+            --environment "runner=self-hosted-debian13-controlled-sudo" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-debian13-helper-live
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  # Optional exact Debian 13 + standard Docker combination. Only runs when a
+  # suitable runner exists and the repository variable
+  # ENABLE_DEBIAN13_STANDARD_DOCKER is set to 'true'; otherwise reports mark
+  # debian13-standard-docker as unverified rather than implicitly passing it.
+  debian13-standard-docker:
+    if: ${{ vars.ENABLE_DEBIAN13_STANDARD_DOCKER == 'true' }}
+    runs-on: [self-hosted, linux, x64, debian-13, standard-docker]
+    timeout-minutes: 20
+    steps:
+      - name: Verify Debian 13 and standard Docker access
+        id: preflight
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          [[ "${ID:-}" == "debian" && "${VERSION_ID:-}" == 13* ]] || {
+            echo "debian13-standard-docker runner must be Debian 13 (got ${PRETTY_NAME:-unknown})" >&2
+            exit 1
+          }
+          docker info >/dev/null
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Pre-pull controlled workload image
+        run: |
+          if ! docker image inspect python:3.12-slim >/dev/null 2>&1; then
+            docker pull python:3.12-slim
+          fi
+      - name: Debian 13 standard Docker mode assertion + live lookup
+        id: live
+        continue-on-error: true
+        run: |
+          bash scripts/ci-live-docker.sh \
+            --mode standard \
+            --socket /var/run/docker.sock \
+            --image python:3.12-slim \
+            --env-id debian13-standard-docker \
+            --out-dir artifacts/live-docker
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile debian13-standard-docker \
+            --stream "debian13-standard-docker=$PWD/artifacts/live-docker/acceptance.json" \
+            --metadata "$PWD/artifacts/live-docker/metadata.json" \
+            --environment "job=debian13-standard-docker" \
+            --environment "runner=self-hosted-debian13-standard-docker" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-debian13-standard-docker
+          path: artifacts/release-report
+          if-no-files-found: error

@@ -21,6 +21,9 @@ is_on() {
 go_bin="${GO:-go}"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.0}"
 
+json_out="${PM_ACCEPTANCE_JSON_OUT:-}"
+metadata_out="${PM_ACCEPTANCE_METADATA_OUT:-}"
+
 docker_mode="${PM_TEST_DOCKER_MODE:-}"
 docker_host="${PM_TEST_DOCKER_HOST:-}"
 helper_on=0
@@ -34,6 +37,54 @@ is_on PM_TEST_HOST && host_on=1
 
 live_modes=()
 fixture_only=1
+
+write_acceptance_metadata() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$metadata_out" ]]; then
+    mkdir -p "$(dirname "$metadata_out")" || true
+    ACCEPTANCE_META_OUT="$metadata_out" \
+    ACCEPTANCE_EXIT_STATUS="$status" \
+    ACCEPTANCE_FIXTURE_ONLY="$fixture_only" \
+    ACCEPTANCE_DOCKER_MODE="$docker_mode" \
+    ACCEPTANCE_DOCKER_HOST="$docker_host" \
+    ACCEPTANCE_HELPER="$helper_on" \
+    ACCEPTANCE_CAPTURE="$capture_on" \
+    ACCEPTANCE_STRESS="$stress_on" \
+    ACCEPTANCE_HOST="$host_on" \
+    ACCEPTANCE_JSON_OUT="$json_out" \
+    ACCEPTANCE_REQUESTED="$(printf '%s\n' "${live_modes[@]}")" \
+      python3 - <<'PY'
+import json
+import os
+
+requested = [line for line in os.environ.get("ACCEPTANCE_REQUESTED", "").splitlines() if line]
+data = {
+    "schema_version": 1,
+    "mode": "fixture" if os.environ.get("ACCEPTANCE_FIXTURE_ONLY") == "1" else "live",
+    "fixture_only": os.environ.get("ACCEPTANCE_FIXTURE_ONLY") == "1",
+    "exit_status": int(os.environ.get("ACCEPTANCE_EXIT_STATUS", "0")),
+    "requested": requested,
+    "docker_mode": os.environ.get("ACCEPTANCE_DOCKER_MODE", ""),
+    "docker_host": os.environ.get("ACCEPTANCE_DOCKER_HOST", ""),
+    "helper": os.environ.get("ACCEPTANCE_HELPER") == "1",
+    "capture": os.environ.get("ACCEPTANCE_CAPTURE") == "1",
+    "stress": os.environ.get("ACCEPTANCE_STRESS") == "1",
+    "host": os.environ.get("ACCEPTANCE_HOST") == "1",
+    "go_test_json": os.environ.get("ACCEPTANCE_JSON_OUT", ""),
+}
+with open(os.environ["ACCEPTANCE_META_OUT"], "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2, sort_keys=True)
+    fh.write("\n")
+PY
+  fi
+  exit "$status"
+}
+
+if [[ -n "$metadata_out" ]]; then
+  command -v python3 >/dev/null 2>&1 || fail "python3 is required for PM_ACCEPTANCE_METADATA_OUT"
+fi
+trap write_acceptance_metadata EXIT
 
 # --- Docker live gate preflight ---
 if [[ -n "$docker_mode" || -n "$docker_host" ]]; then
@@ -117,14 +168,27 @@ if (( stress_on )); then
   live_modes+=("stress")
 fi
 
+run_go_tests() {
+  local verbose="$1"
+  shift
+  if [[ -n "$json_out" ]]; then
+    mkdir -p "$(dirname "$json_out")"
+    "$go_bin" test -count=1 -json "$@" | tee "$json_out"
+  elif [[ "$verbose" == 1 ]]; then
+    "$go_bin" test -count=1 -v "$@"
+  else
+    "$go_bin" test -count=1 "$@"
+  fi
+}
+
 if (( fixture_only )); then
   note "mode=fixture (no live opt-ins requested)"
-  "$go_bin" test -count=1 ./...
+  run_go_tests 0 ./...
   note "fixture acceptance PASS (no required skips; live Docker/helper/capture/stress gates not requested)"
   exit 0
 fi
 
 note "mode=live requested=${live_modes[*]}"
-"$go_bin" test -count=1 -v ./tests/acceptance
+run_go_tests 1 ./tests/acceptance
 note "live acceptance PASS for requested gates: ${live_modes[*]}"
 note "unrequested live gates are reported as optional skips, not passes"

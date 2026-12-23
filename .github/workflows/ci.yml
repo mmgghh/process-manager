@@ -3,34 +3,355 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  GO_VERSION: '1.26.12'
+
 jobs:
-  test:
+  quality:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.0'
+          go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Check formatting
-        run: test -z "$(gofmt -l .)"
+      - name: Install script tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+      - name: Go formatting
+        id: gofmt
+        continue-on-error: true
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            printf 'gofmt needed:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - name: Vet
+        id: vet
+        continue-on-error: true
         run: go vet ./...
-      - name: Test
-        run: go test ./...
-      - name: Race
-        run: go test -race ./...
-      - name: Build
-        run: make build
+      - name: Unit tests (fixture)
+        id: unit_tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -json ./... | tee artifacts/unit-tests.json
       - name: Build contract test
+        id: build_contract
+        continue-on-error: true
         run: bash scripts/tests/build_test.sh
       - name: License check
+        id: license_check
+        continue-on-error: true
         run: bash scripts/licenses.sh --check
       - name: License test
+        id: license_test
+        continue-on-error: true
         run: bash scripts/tests/licenses_test.sh
       - name: Docs check
+        id: docs_check
+        continue-on-error: true
         run: bash scripts/tests/docs_test.sh
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          combo_status="passed"
+          for outcome in \
+            "${{ steps.gofmt.outcome }}" \
+            "${{ steps.vet.outcome }}" \
+            "${{ steps.unit_tests.outcome }}" \
+            "${{ steps.build_contract.outcome }}" \
+            "${{ steps.license_check.outcome }}" \
+            "${{ steps.license_test.outcome }}" \
+            "${{ steps.docs_check.outcome }}"; do
+            if [[ "$outcome" != "success" ]]; then
+              combo_status="failed"
+            fi
+          done
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile fixture \
+            --stream "unit=$PWD/artifacts/unit-tests.json" \
+            --command "gofmt=${{ steps.gofmt.outcome }}:fixture" \
+            --command "vet=${{ steps.vet.outcome }}:fixture" \
+            --command "unit-tests=${{ steps.unit_tests.outcome }}:fixture" \
+            --command "build-contract=${{ steps.build_contract.outcome }}:fixture" \
+            --command "license-check=${{ steps.license_check.outcome }}:fixture" \
+            --command "license-test=${{ steps.license_test.outcome }}:fixture" \
+            --command "docs-check=${{ steps.docs_check.outcome }}:fixture" \
+            --require-command gofmt \
+            --require-command vet \
+            --require-command unit-tests \
+            --require-command build-contract \
+            --require-command license-check \
+            --require-command license-test \
+            --require-command docs-check \
+            --env-combo "ubuntu-fixture=${combo_status}:GitHub-hosted Ubuntu fixture/unit CI" \
+            --environment "job=quality" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-quality
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  per-user:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install script tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck
+      - name: Per-user installer test
+        id: user_install
+        continue-on-error: true
+        run: bash scripts/tests/user-install_test.sh
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --command "user-install=${{ steps.user_install.outcome }}:package" \
+            --require-command user-install \
+            --environment "job=per-user" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-per-user
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Race tests
+        id: race_tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -race -count=1 -json ./... | tee artifacts/race.json
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile fixture \
+            --stream "race=$PWD/artifacts/race.json" \
+            --command "race-tests=${{ steps.race_tests.outcome }}:fixture" \
+            --require-command race-tests \
+            --environment "job=race" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-race
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Fuzz smoke FuzzProcStat
+        id: fuzz_procstat
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzProcStat$' -fuzztime=3s -json ./internal/procfs | tee artifacts/fuzz-FuzzProcStat.json
+      - name: Fuzz smoke FuzzProcCmdline
+        id: fuzz_proccmdline
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzProcCmdline$' -fuzztime=3s -json ./internal/procfs | tee artifacts/fuzz-FuzzProcCmdline.json
+      - name: Fuzz smoke FuzzNetlinkParse
+        id: fuzz_netlinkparse
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzNetlinkParse$' -fuzztime=3s -json ./internal/sockets | tee artifacts/fuzz-FuzzNetlinkParse.json
+      - name: Fuzz smoke FuzzRedactURL
+        id: fuzz_redacturl
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzRedactURL$' -fuzztime=3s -json ./internal/proxy | tee artifacts/fuzz-FuzzRedactURL.json
+      - name: Fuzz smoke FuzzEnvelope
+        id: fuzz_envelope
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzEnvelope$' -fuzztime=3s -json ./internal/access | tee artifacts/fuzz-FuzzEnvelope.json
+      - name: Fuzz smoke FuzzCaptureParser
+        id: fuzz_captureparser
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzCaptureParser$' -fuzztime=3s -json ./internal/helper | tee artifacts/fuzz-FuzzCaptureParser.json
+      - name: Fuzz smoke FuzzSanitizeDisplay
+        id: fuzz_sanitizedisplay
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          go test -count=1 -run=^$ -fuzz='^FuzzSanitizeDisplay$' -fuzztime=3s -json ./internal/tui | tee artifacts/fuzz-FuzzSanitizeDisplay.json
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile fuzz \
+            --stream "FuzzProcStat=$PWD/artifacts/fuzz-FuzzProcStat.json" \
+            --stream "FuzzProcCmdline=$PWD/artifacts/fuzz-FuzzProcCmdline.json" \
+            --stream "FuzzNetlinkParse=$PWD/artifacts/fuzz-FuzzNetlinkParse.json" \
+            --stream "FuzzRedactURL=$PWD/artifacts/fuzz-FuzzRedactURL.json" \
+            --stream "FuzzEnvelope=$PWD/artifacts/fuzz-FuzzEnvelope.json" \
+            --stream "FuzzCaptureParser=$PWD/artifacts/fuzz-FuzzCaptureParser.json" \
+            --stream "FuzzSanitizeDisplay=$PWD/artifacts/fuzz-FuzzSanitizeDisplay.json" \
+            --command "fuzz-FuzzProcStat=${{ steps.fuzz_procstat.outcome }}:fixture" \
+            --command "fuzz-FuzzProcCmdline=${{ steps.fuzz_proccmdline.outcome }}:fixture" \
+            --command "fuzz-FuzzNetlinkParse=${{ steps.fuzz_netlinkparse.outcome }}:fixture" \
+            --command "fuzz-FuzzRedactURL=${{ steps.fuzz_redacturl.outcome }}:fixture" \
+            --command "fuzz-FuzzEnvelope=${{ steps.fuzz_envelope.outcome }}:fixture" \
+            --command "fuzz-FuzzCaptureParser=${{ steps.fuzz_captureparser.outcome }}:fixture" \
+            --command "fuzz-FuzzSanitizeDisplay=${{ steps.fuzz_sanitizedisplay.outcome }}:fixture" \
+            --require-command "fuzz-FuzzProcStat" \
+            --require-command "fuzz-FuzzProcCmdline" \
+            --require-command "fuzz-FuzzNetlinkParse" \
+            --require-command "fuzz-FuzzRedactURL" \
+            --require-command "fuzz-FuzzEnvelope" \
+            --require-command "fuzz-FuzzCaptureParser" \
+            --require-command "fuzz-FuzzSanitizeDisplay" \
+            --environment "job=fuzz" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-fuzz
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install govulncheck
+        id: install_govulncheck
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Vulnerability scan
+        id: govulncheck
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/bin/govulncheck" -version
+          "$RUNNER_TEMP/bin/govulncheck" ./...
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile security \
+            --command "install-govulncheck=${{ steps.install_govulncheck.outcome }}:fixture" \
+            --command "govulncheck=${{ steps.govulncheck.outcome }}:fixture" \
+            --require-command install-govulncheck \
+            --environment "job=security" \
+            --environment "runner=ubuntu-latest" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-security
+          path: artifacts/release-report
+          if-no-files-found: error
+
+  debian-package:
+    runs-on: ubuntu-latest
+    container: debian:13
+    steps:
+      - name: Install base tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git tar gzip python3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install packaging and test tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            debhelper dpkg-dev lintian make procps shellcheck sudo
+      - name: Populate module cache for offline vendored build
+        run: |
+          GOFLAGS='' GOTOOLCHAIN=local go mod download
+      - name: Packaging CI (offline build, install/PTY/purge, per-user installer)
+        id: package
+        continue-on-error: true
+        run: |
+          bash scripts/ci-package.sh \
+            --metadata-out artifacts/package-metadata.json \
+            --env-id debian13-package
+      - name: Release report
+        if: always()
+        run: |
+          set -euo pipefail
+          bash scripts/release-report.sh \
+            --out-dir artifacts/release-report \
+            --profile package \
+            --metadata "$PWD/artifacts/package-metadata.json" \
+            --environment "job=debian-package" \
+            --environment "runner=ubuntu-latest/debian-13-container" \
+            --environment "ci_go_version=${{ env.GO_VERSION }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-report-debian-package
+          path: artifacts/release-report
+          if-no-files-found: error

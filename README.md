@@ -681,6 +681,35 @@ Packaging tests are `scripts/tests/deb-smoke.sh` and
 `bash scripts/check-offline-build.sh`). The default `go test ./...` never
 requires sudo, Docker mutations, or root setup.
 
+Release reporting and CI (Phase 7 Task 21):
+
+```sh
+bash scripts/release-report.sh --out-dir artifacts/release-report \
+  --stream "unit=artifacts/unit-tests.json" \
+  --profile fixture --require-command unit-tests
+bash scripts/ci-package.sh --metadata-out artifacts/package-metadata.json
+bash scripts/ci-live-docker.sh --mode standard --socket /var/run/docker.sock
+```
+
+`scripts/release-report.sh` reads `go test -json` streams, CI metadata, and
+`tests/acceptance/report.go` metadata, writes `release-report.md` and
+`release-report.json`, and exits nonzero if any required test, command, mode
+assertion, or environment combination is missing, skipped, unverified, or
+failed. See `docs/release-report-template.md` for the schema, profiles,
+environment cells, and unverified-combination rules. CI workflows are
+`.github/workflows/ci.yml` (Go 1.26.12 patched toolchain: gofmt, vet, unit,
+race, fuzz smoke, govulncheck, licenses/docs, Debian 13 container packaging,
+per-user installer), `.github/workflows/live-docker.yml` (required standard
+Docker on GitHub-hosted Ubuntu, rootless Docker + live capture/helper on
+Debian 13 self-hosted runners, controlled-sudo helper job, optional Debian 13 +
+standard Docker job gated on `vars.ENABLE_DEBIAN13_STANDARD_DOCKER`), and
+`.github/workflows/package.yml`. `go.mod` keeps Go 1.26.0 as the minimum;
+release/CI toolchains should use patched Go 1.26.12+ so `govulncheck` covers
+standard-library fixes. Standard Docker, hosted CI, and remote Debian 13 live
+jobs are unverified until those workflows run and upload their release-report
+artifacts; unverified cells are listed in the report instead of passing
+implicitly.
+
 ## Contributing and maintenance
 
 - **Read-only invariants:** never add signals, stop/restart, `ptrace`, writes to
@@ -724,7 +753,8 @@ requires sudo, Docker mutations, or root setup.
   build per-user tarball with `make package-user` and test
   `scripts/tests/user-install_test.sh`; run `scripts/acceptance.sh` default plus
   required live Docker/helper/capture/stress gates and record unverified
-  combinations in the release report; re-read the sudoers rule with `visudo`,
+  combinations in the release report with `scripts/release-report.sh` (see
+  `docs/release-report-template.md`); re-read the sudoers rule with `visudo`,
   confirm no setuid/daemon/socket and no residual helper/bpftrace processes;
   update `THIRD_PARTY_NOTICES.md`, `debian/copyright`, README/man pages,
   `docs/security-model.md`, `docs/performance.md`, changelog/version and
