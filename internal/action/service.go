@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/mmgghh/process-manager/internal/docker"
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/processctl"
 	"github.com/mmgghh/process-manager/internal/procfs"
@@ -25,28 +26,30 @@ const (
 // host procfs root, wall clock, current effective UID, bounded observation
 // defaults, and processctl primitives.
 type Options struct {
-	Root           procfs.Root
-	Now            func() time.Time
-	EUID           func() uint32
-	ObserveTimeout time.Duration
-	PollInterval   time.Duration
-	OpenPIDFD      func(int) (PIDFD, error)
-	Observe        func(context.Context, procfs.Root, int, string) model.ProcessPresence
-	ReadUID        func(procfs.Root, int) (uint32, model.DataState, string)
-	UnitRestarter  UnitRestarter
+	Root               procfs.Root
+	Now                func() time.Time
+	EUID               func() uint32
+	ObserveTimeout     time.Duration
+	PollInterval       time.Duration
+	OpenPIDFD          func(int) (PIDFD, error)
+	Observe            func(context.Context, procfs.Root, int, string) model.ProcessPresence
+	ReadUID            func(procfs.Root, int) (uint32, model.DataState, string)
+	UnitRestarter      UnitRestarter
+	ContainerRestarter func(model.DockerEngine) docker.ActionRestarter
 }
 
 // Service executes local actions without invoking the elevated helper.
 type Service struct {
-	root           procfs.Root
-	now            func() time.Time
-	euid           func() uint32
-	observeTimeout time.Duration
-	pollInterval   time.Duration
-	openPIDFD      func(int) (PIDFD, error)
-	observe        func(context.Context, procfs.Root, int, string) model.ProcessPresence
-	readUID        func(procfs.Root, int) (uint32, model.DataState, string)
-	unitRestarter  UnitRestarter
+	root               procfs.Root
+	now                func() time.Time
+	euid               func() uint32
+	observeTimeout     time.Duration
+	pollInterval       time.Duration
+	openPIDFD          func(int) (PIDFD, error)
+	observe            func(context.Context, procfs.Root, int, string) model.ProcessPresence
+	readUID            func(procfs.Root, int) (uint32, model.DataState, string)
+	unitRestarter      UnitRestarter
+	containerRestarter func(model.DockerEngine) docker.ActionRestarter
 }
 
 func defaultEUID() uint32 {
@@ -85,15 +88,16 @@ func NewService(opts Options) *Service {
 		opts.ReadUID = processctl.ReadEffectiveUID
 	}
 	return &Service{
-		root:           opts.Root,
-		now:            opts.Now,
-		euid:           opts.EUID,
-		observeTimeout: opts.ObserveTimeout,
-		pollInterval:   opts.PollInterval,
-		openPIDFD:      opts.OpenPIDFD,
-		observe:        opts.Observe,
-		readUID:        opts.ReadUID,
-		unitRestarter:  opts.UnitRestarter,
+		root:               opts.Root,
+		now:                opts.Now,
+		euid:               opts.EUID,
+		observeTimeout:     opts.ObserveTimeout,
+		pollInterval:       opts.PollInterval,
+		openPIDFD:          opts.OpenPIDFD,
+		observe:            opts.Observe,
+		readUID:            opts.ReadUID,
+		unitRestarter:      opts.UnitRestarter,
+		containerRestarter: opts.ContainerRestarter,
 	}
 }
 
@@ -116,6 +120,8 @@ func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.A
 	switch req.Kind {
 	case model.ActionRestartUnit:
 		return s.executeUnitRestart(ctx, *req.Unit), nil
+	case model.ActionRestartContainer:
+		return s.executeContainerRestart(ctx, *req.Container), nil
 	case model.ActionSignalProcess:
 	default:
 		return model.ActionResult{}, fmt.Errorf("action: unsupported action kind")

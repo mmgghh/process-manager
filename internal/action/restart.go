@@ -131,3 +131,100 @@ func (s *Service) executeUnitRestart(ctx context.Context, target model.UnitTarge
 	result.Presence = presence
 	return result
 }
+
+func (s *Service) executeContainerRestart(ctx context.Context, target model.ContainerTarget) model.ActionResult {
+	fail := func(state model.DataState, reason string) model.ActionResult {
+		return s.failure(model.ActionRestartContainer, state, reason)
+	}
+	if err := target.Validate(); err != nil {
+		return fail(model.Denied, "invalid container target")
+	}
+	if target.InitProcess == nil || target.CgroupID == 0 || target.NetNSInode == 0 {
+		return fail(model.Denied, "invalid container target")
+	}
+	if s.containerRestarter == nil {
+		return fail(model.Unavailable, "container restarter unavailable")
+	}
+	if ctx.Err() != nil {
+		return fail(model.Incomplete, "cancelled")
+	}
+
+	restarter := s.containerRestarter(model.DockerEngine{SocketPath: target.EngineSocket})
+	if restarter == nil {
+		return fail(model.Unavailable, "container restarter unavailable")
+	}
+	obs := restarter.RestartContainer(ctx, target)
+	observedAt := obs.ObservedAt
+	if observedAt.IsZero() {
+		observedAt = s.now()
+	}
+	obsState := obs.State
+	if !obsState.Valid() {
+		obsState = model.Incomplete
+	}
+	obsReason := obs.Reason
+	if !obs.Accepted && obsState == model.Measured {
+		obsState = model.Incomplete
+		if obsReason == "" {
+			obsReason = "restart not accepted"
+		}
+	}
+	if obsState != model.Measured && obsReason == "" {
+		obsReason = "restart not accepted"
+	}
+	result := model.ActionResult{
+		Kind:       model.ActionRestartContainer,
+		State:      obsState,
+		Reason:     obsReason,
+		Accepted:   obs.Accepted,
+		ObservedAt: observedAt,
+	}
+
+	if obs.Accepted && obsState == model.Measured {
+		result.Started = true
+		result.ReplacementStartedAt = obs.StartedAt
+		if obs.HostPID > 0 {
+			replacement, err := s.root.ReadProcessID(obs.HostPID)
+			if err != nil || replacement.Validate() != nil ||
+				(target.InitProcess != nil && replacement.Equal(*target.InitProcess)) {
+				result.State = model.Incomplete
+				result.Reason = "replacement identity unavailable"
+			} else {
+				result.Replacement = &replacement
+			}
+		} else {
+			result.State = model.Incomplete
+			result.Reason = "replacement identity unavailable"
+		}
+	}
+
+	var presence model.ProcessPresence
+	if target.InitProcess == nil {
+		presence = model.ProcessPresence{
+			State:      model.Incomplete,
+			Reason:     "init process unavailable",
+			ObservedAt: s.now(),
+		}
+	} else {
+		presence = s.observe(ctx, s.root, target.InitProcess.PID, target.InitProcess.BootID)
+		if presence.ObservedAt.IsZero() {
+			presence.ObservedAt = s.now()
+		}
+		if err := presence.Validate(); err != nil {
+			presence = model.ProcessPresence{
+				State:      model.Incomplete,
+				Reason:     "invalid observation",
+				ObservedAt: presence.ObservedAt,
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		presence = model.ProcessPresence{
+			State:      model.Incomplete,
+			Reason:     "cancelled",
+			ObservedAt: s.now(),
+		}
+	}
+	result.Presence = presence
+	return result
+}
