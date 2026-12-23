@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/mmgghh/process-manager/internal/model"
@@ -208,17 +207,4 @@ func dbusErrorName(err error) (string, bool) {
 		return pointer.Name, true
 	}
 	return "", false
-}
-
-func validRestartUnitName(unit string) bool {
-	const suffix = ".service"
-	if len(unit) <= len(suffix) || len(unit) > 255 || !strings.HasSuffix(unit, suffix) {
-		return false
-	}
-	for _, r := range unit[:len(unit)-len(suffix)] {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || r == '/' {
-			return false
-		}
-	}
-	return true
 }

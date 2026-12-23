@@ -103,7 +103,7 @@ func (t UnitTarget) Validate() error {
 	if !t.Manager.Valid() {
 		return fmt.Errorf("unit target: invalid unit manager")
 	}
-	if !validServiceUnitName(t.Unit) {
+	if !ValidServiceUnitName(t.Unit) {
 		return fmt.Errorf("unit target: invalid service unit name")
 	}
 	if err := t.MainProcess.Validate(); err != nil {
@@ -112,7 +112,10 @@ func (t UnitTarget) Validate() error {
 	return nil
 }
 
-func validServiceUnitName(unit string) bool {
+// ValidServiceUnitName reports whether unit is an allowlisted systemd
+// .service unit name. It is the single allowlist shared by model validation
+// and systemd D-Bus call boundaries.
+func ValidServiceUnitName(unit string) bool {
 	const suffix = ".service"
 	if len(unit) <= len(suffix) || len(unit) > 255 || !strings.HasSuffix(unit, suffix) {
 		return false

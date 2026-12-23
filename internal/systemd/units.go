@@ -447,7 +447,7 @@ func (m *connManager) GetServiceMainPID(ctx context.Context, objectPath string) 
 }
 
 func (m *connManager) RestartUnit(ctx context.Context, unit, mode string) error {
-	if !validRestartUnitName(unit) {
+	if !model.ValidServiceUnitName(unit) {
 		return errors.New("systemd: invalid unit name")
 	}
 	if mode != restartModeReplace {
