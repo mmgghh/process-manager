@@ -40,10 +40,14 @@ fi
 docker_mode="${PM_TEST_DOCKER_MODE:-}"
 docker_host="${PM_TEST_DOCKER_HOST:-}"
 helper_on=0
+helper_actions_on=0
+actions_on=0
 capture_on=0
 stress_on=0
 host_on=0
 is_on PM_TEST_HELPER && helper_on=1
+is_on PM_TEST_HELPER_ACTIONS && helper_actions_on=1
+is_on PM_TEST_ACTIONS && actions_on=1
 is_on PM_TEST_CAPTURE && capture_on=1
 is_on PM_TEST_STRESS && stress_on=1
 is_on PM_TEST_HOST && host_on=1
@@ -62,6 +66,8 @@ write_acceptance_metadata() {
     ACCEPTANCE_DOCKER_MODE="$docker_mode" \
     ACCEPTANCE_DOCKER_HOST="$docker_host" \
     ACCEPTANCE_HELPER="$helper_on" \
+    ACCEPTANCE_HELPER_ACTIONS="$helper_actions_on" \
+    ACCEPTANCE_ACTIONS="$actions_on" \
     ACCEPTANCE_CAPTURE="$capture_on" \
     ACCEPTANCE_STRESS="$stress_on" \
     ACCEPTANCE_HOST="$host_on" \
@@ -81,6 +87,8 @@ data = {
     "docker_mode": os.environ.get("ACCEPTANCE_DOCKER_MODE", ""),
     "docker_host": os.environ.get("ACCEPTANCE_DOCKER_HOST", ""),
     "helper": os.environ.get("ACCEPTANCE_HELPER") == "1",
+    "helper_actions": os.environ.get("ACCEPTANCE_HELPER_ACTIONS") == "1",
+    "actions": os.environ.get("ACCEPTANCE_ACTIONS") == "1",
     "capture": os.environ.get("ACCEPTANCE_CAPTURE") == "1",
     "stress": os.environ.get("ACCEPTANCE_STRESS") == "1",
     "host": os.environ.get("ACCEPTANCE_HOST") == "1",
@@ -145,6 +153,61 @@ if (( helper_on || capture_on )); then
   fi
 fi
 
+# --- Local action live gate preflight ---
+if (( actions_on )); then
+  fixture_only=0
+  [[ "$(id -u)" -ne 0 ]] ||
+    fail "PM_TEST_ACTIONS=1 requires an ordinary non-root operator account"
+  [[ "$(uname -s)" == "Linux" ]] ||
+    fail "PM_TEST_ACTIONS=1 requires Linux"
+  [[ -r /proc/self/stat && -r /proc/sys/kernel/random/boot_id ]] ||
+    fail "PM_TEST_ACTIONS=1 requires readable host procfs (stat and boot_id)"
+  live_modes+=("actions-local")
+fi
+
+# --- Helper action live gate preflight ---
+if (( helper_actions_on )); then
+  fixture_only=0
+  [[ "$(id -u)" -ne 0 ]] ||
+    fail "PM_TEST_HELPER_ACTIONS=1 requires an ordinary non-root operator account with sudo"
+  helper_actions_path="${PM_HELPER_PATH:-}"
+  if [[ -z "$helper_actions_path" ]]; then
+    fail "PM_HELPER_PATH is required for PM_TEST_HELPER_ACTIONS=1 (set to built dist/process-manager-helper)"
+  fi
+  if [[ "$helper_actions_path" != /* ]]; then
+    fail "PM_HELPER_PATH must be an absolute path"
+  fi
+  if [[ "$helper_actions_path" == *$'\n'* || "$helper_actions_path" == *$'\r'* ]]; then
+    fail "PM_HELPER_PATH contains control newline characters"
+  fi
+  if [[ ! -f "$helper_actions_path" || ! -x "$helper_actions_path" ]]; then
+    fail "PM_HELPER_PATH is not an executable regular file: $helper_actions_path"
+  fi
+  [[ -x /usr/libexec/process-manager/helper ]] ||
+    fail "installed /usr/libexec/process-manager/helper is required for PM_TEST_HELPER_ACTIONS=1"
+  [[ -x /usr/bin/sudo ]] || fail "/usr/bin/sudo is required for the helper action gate"
+  [[ -f /etc/sudoers.d/process-manager ]] ||
+    fail "/etc/sudoers.d/process-manager sudoers conffile is missing"
+  [[ "$(stat -c '%a %U:%G' /etc/sudoers.d/process-manager)" == "440 root:root" ]] ||
+    fail "/etc/sudoers.d/process-manager must be mode 440 root:root"
+  if [[ -x /usr/sbin/visudo ]]; then
+    sudo -n /usr/sbin/visudo -cf /etc/sudoers.d/process-manager >/dev/null ||
+      fail "visudo -cf rejected /etc/sudoers.d/process-manager"
+  else
+    fail "/usr/sbin/visudo is required to validate the sudoers rule"
+  fi
+  helper_actions_version="$("$helper_actions_path" --version 2>/dev/null | head -n1 || true)"
+  [[ "$helper_actions_version" == process-manager-helper* ]] ||
+    fail "PM_HELPER_PATH --version did not identify process-manager-helper (got '$helper_actions_version')"
+  installed_helper_version="$("/usr/libexec/process-manager/helper" --version 2>/dev/null | head -n1 || true)"
+  [[ "$installed_helper_version" == process-manager-helper* ]] ||
+    fail "installed helper --version did not identify process-manager-helper (got '$installed_helper_version')"
+  if ! sudo -n -- "$helper_actions_path" </dev/null >/dev/null 2>&1; then
+    fail "sudo -n -- $helper_actions_path failed; check helper package/sudoers match PM_HELPER_PATH"
+  fi
+  live_modes+=("helper-actions")
+fi
+
 # --- Capture live gate preflight ---
 if (( capture_on )); then
   fixture_only=0
@@ -197,7 +260,7 @@ run_go_tests() {
 if (( fixture_only )); then
   note "mode=fixture (no live opt-ins requested)"
   run_go_tests 0 ./...
-  note "fixture acceptance PASS (no required skips; live Docker/helper/capture/stress gates not requested)"
+  note "fixture acceptance PASS (no required skips; live Docker/helper/capture/stress/action gates not requested)"
   exit 0
 fi
 

@@ -88,12 +88,23 @@ Profiles add required gates without changing the underlying evidence:
 - Any environment combination marked `failed` fails the report. Unverified cells
   are always listed; a cell becomes a problem only when required, except
   explicit failures.
+- Lifecycle action live gates are explicit opt-ins:
+  `PM_TEST_ACTIONS=1` (ordinary-user local process stop and unmanaged restart),
+  `PM_TEST_HELPER_ACTIONS=1` with `PM_HELPER_PATH` pointing at the built helper
+  (one-shot helper action scope checks, also exercised by
+  `scripts/tests/helper-actions-smoke.sh`), and the Docker container restart
+  check under `PM_TEST_DOCKER_MODE`/`PM_TEST_DOCKER_HOST`. When a gate is
+  requested and its prerequisites are missing or mismatched, it fails with a
+  concrete prerequisite error instead of skipping. Default fixture runs never
+  invoke live action mutations, sudo, or Docker mutation.
 
 ## CI metadata schema
 
 `scripts/ci-live-docker.sh` and `scripts/ci-package.sh` write metadata JSON
 consumed with `--metadata`. `scripts/acceptance.sh` metadata
-(`PM_ACCEPTANCE_METADATA_OUT`) is also accepted for environment labeling.
+(`PM_ACCEPTANCE_METADATA_OUT`) is also accepted for environment labeling and
+records the `actions` (`PM_TEST_ACTIONS=1`) and `helper_actions`
+(`PM_TEST_HELPER_ACTIONS=1`) gate flags.
 
 ```json
 {
@@ -167,11 +178,21 @@ set are marked `unverified`:
 | --- | --- | --- |
 | `ubuntu-fixture` | Ubuntu GitHub-hosted default/fixture/race/fuzz/security CI | `ci.yml` quality/race/fuzz/security jobs |
 | `debian13-package` | Debian 13 package build + install/PTY/purge + per-user installer | `ci.yml`/`package.yml` Debian 13 container job, `scripts/ci-package.sh` |
-| `ubuntu-standard-docker` | Ubuntu GitHub-hosted + standard Docker live mode assertion/lookup | `live-docker.yml` `standard-docker` |
-| `debian13-rootless-docker` | Debian 13 VM/self-hosted + rootless Docker mode assertion, lookup, capture | `live-docker.yml` `rootless-docker` |
-| `debian13-helper-live` | Debian 13 VM + real helper via controlled sudo | `live-docker.yml` `debian13-helper-live` / rootless job |
+| `ubuntu-standard-docker` | Ubuntu GitHub-hosted + standard Docker live mode assertion/lookup/restart action | `live-docker.yml` `standard-docker` |
+| `debian13-rootless-docker` | Debian 13 VM/self-hosted + rootless Docker mode assertion, lookup, local restart action, capture | `live-docker.yml` `rootless-docker` |
+| `debian13-helper-live` | Debian 13 VM + real helper via controlled sudo and helper action scope smoke | `live-docker.yml` `debian13-helper-live` / rootless job, `scripts/tests/helper-actions-smoke.sh` |
 | `debian13-live-capture` | Debian 13 VM + live bpftrace capture via real helper | `live-docker.yml` `rootless-docker` |
 | `debian13-standard-docker` | Exact Debian 13 + standard Docker | Optional `live-docker.yml` job when `vars.ENABLE_DEBIAN13_STANDARD_DOCKER == 'true'` and a matching runner exists |
+
+Two additional opt-in action cells are recorded when evidence is supplied
+(for example with `--env-combo` or metadata); they remain unverified otherwise:
+
+- `debian13-actions-local`: Debian 13 ordinary-user local action gate
+  (`PM_TEST_ACTIONS=1`), from opt-in `scripts/acceptance.sh` local action gate
+  evidence.
+- `debian13-helper-actions`: Debian 13 built helper (`PM_HELPER_PATH`) with
+  controlled sudo (`PM_TEST_HELPER_ACTIONS=1`), from opt-in
+  `scripts/acceptance.sh` or `scripts/tests/helper-actions-smoke.sh` evidence.
 
 The exact Debian 13 + standard Docker combination remains **unverified** unless
 that optional runner is enabled and the job record is present in the release
@@ -196,6 +217,8 @@ Use this scaffold when publishing a release summary; fill values from
 - Standard Docker live CI (AT19): <status/counts>
 - Debian 13 rootless Docker live CI (AT19): <status/counts>
 - Real helper via controlled sudo (AT14): <passed/skipped/unverified counts>
+- Local action gate (`PM_TEST_ACTIONS=1`): <passed/failed/unverified counts>
+- Helper action gate (`PM_TEST_HELPER_ACTIONS=1`, `helper-actions-smoke.sh`): <passed/failed/unverified counts>
 - Live capture (AT15–AT17): <passed/skipped/unverified counts>
 - Missing/skipped required evidence: <none | list; any non-none must fail>
 
@@ -214,6 +237,8 @@ Use this scaffold when publishing a release summary; fill values from
 | ubuntu-standard-docker | ... | ... |
 | debian13-rootless-docker | ... | ... |
 | debian13-helper-live | ... | ... |
+| debian13-actions-local | unverified/passed/failed | ... |
+| debian13-helper-actions | unverified/passed/failed | ... |
 | debian13-live-capture | ... | ... |
 | debian13-standard-docker | unverified/passed/failed | ... |
 

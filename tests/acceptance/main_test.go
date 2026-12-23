@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -34,10 +35,40 @@ func runAcceptanceWorkload(mode string) {
 		runTCPUDPWorkload(mode, true, false)
 	case "tcpudp-server-dual":
 		runTCPUDPWorkload(mode, false, true)
+	case "action-child":
+		fmt.Println("READY")
+		_ = os.Stdout.Sync()
+		select {}
+	case "action-record":
+		runActionRecordWorkload()
 	default:
 		fmt.Fprintf(os.Stderr, "unknown acceptance workload mode %q\n", mode)
 		os.Exit(2)
 	}
+}
+
+type actionRecordWorkload struct {
+	PID  int      `json:"pid"`
+	Args []string `json:"args"`
+	Dir  string   `json:"dir"`
+}
+
+func runActionRecordWorkload() {
+	dir, _ := os.Getwd()
+	record := actionRecordWorkload{
+		PID:  os.Getpid(),
+		Args: append([]string(nil), os.Args[1:]...),
+		Dir:  dir,
+	}
+	if path := os.Getenv("PM_ACCEPTANCE_ACTION_RECORD"); path != "" {
+		if data, err := json.Marshal(record); err == nil {
+			tmp := path + ".tmp"
+			if os.WriteFile(tmp, data, 0o600) == nil {
+				_ = os.Rename(tmp, path)
+			}
+		}
+	}
+	select {}
 }
 
 func bindTCPUDPPair(network, udpNetwork, ipv6Host string) (net.Listener, *net.UDPConn, int, error) {

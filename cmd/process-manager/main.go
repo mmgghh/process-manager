@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/mmgghh/process-manager/internal/access"
+	"github.com/mmgghh/process-manager/internal/action"
 	"github.com/mmgghh/process-manager/internal/buildinfo"
 	"github.com/mmgghh/process-manager/internal/collector"
 	"github.com/mmgghh/process-manager/internal/docker"
@@ -69,7 +70,13 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		Containers: dockerPoller(os.Getuid(), os.Getenv("DOCKER_HOST")),
 	})
 	launcher := access.NewSudoLauncher(nil)
-	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Network: network, Reader: reader, Resolver: resolver, Launcher: launcher}); err != nil {
+	actions := action.NewService(action.Options{
+		Root:               procfs.Root("/proc"),
+		UnitRestarter:      systemd.NewUserRestarter(),
+		ContainerRestarter: func(engine model.DockerEngine) docker.ActionRestarter { return docker.NewActionRestarter(engine) },
+		Unmanaged:          action.OSUnmanagedLauncher{},
+	})
+	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Network: network, Reader: reader, Resolver: resolver, Launcher: launcher, Actions: actions}); err != nil {
 		fmt.Fprintln(stderr, "process-manager: terminal session ended with an error")
 		return 1
 	}
