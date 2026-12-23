@@ -212,6 +212,10 @@ func FuzzSanitizeDisplay(f *testing.F) {
 		"bad \xff utf8 \xc3",
 		"世界 😀 e\u0301 👨\u200d👩\u200d👧\u200d👦",
 		"\x00\x01\x7f\u0080\u009b",
+		"\x1b]52;c;c2VjcmV0\x07\x1b]8;;https://evil.test\x1b\\x",
+		"mixed 世界\u202e\x1b[2J\n\t\x00\xff end",
+		strings.Repeat("wide 世界 \x1b[31m", 100),
+		"\ufeffzero-width\u200b\u200d\u2060",
 	}
 	for _, s := range seeds {
 		f.Add(s, 40)

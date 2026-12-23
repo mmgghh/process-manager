@@ -90,8 +90,10 @@ func NewCoordinator(opts Options) *Coordinator {
 		c.gens[scope] = 1
 	}
 	if c.network != nil {
+		c.mu.Lock()
 		c.startLocked(ScopeContainer, false)
 		c.startLocked(ScopeSockets, false)
+		c.mu.Unlock()
 	}
 	if c.source != nil {
 		c.Refresh(ScopeList)

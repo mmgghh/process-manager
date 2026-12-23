@@ -278,3 +278,28 @@ func TestCaptureNotAllowedOutsideCaptureMethods(t *testing.T) {
 		t.Fatalf("capture.start without provider error = %v, want unavailable", rerr)
 	}
 }
+
+func TestTargetExitDefersSessionCloseWhileCaptureActive(t *testing.T) {
+	h := newHarness(t)
+	h.provider = newBlockingProvider()
+	sessIface := h.openProcess(t)
+	sess := sessIface.(*session)
+	res, rerr := sess.Handle(context.Background(), access.MethodCaptureStart, []byte(`{"duration":1000000000}`))
+	if rerr != nil {
+		t.Fatalf("capture.start: %v", rerr)
+	}
+	stream := res.(*CaptureStream)
+	defer stream.releaseCapture()
+	pidfd := h.lastPidFD(100)
+	pidfd.setExited(true)
+	if sess.expiredNow() {
+		t.Fatal("session expired before active capture could emit target_exited summary")
+	}
+	if rerr := sess.expireLocked(h.clock.Now()); rerr != nil {
+		t.Fatalf("expireLocked rejected heartbeat during active capture target exit: %v", rerr)
+	}
+	stream.releaseCapture()
+	if !sess.expiredNow() {
+		t.Fatal("session did not expire after capture released")
+	}
+}

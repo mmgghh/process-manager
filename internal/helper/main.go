@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,6 +64,11 @@ func RunCLI(ctx context.Context, args []string, euid int, stdin io.Reader, stdou
 }
 
 func prepareServingDefault() error {
+	// The helper's protocol stdout is a pipe to the TUI, not a terminal. Ignore
+	// SIGPIPE so a closed client yields a write error handled by shutdown
+	// cleanup (capture process group reaping and temporary script removal)
+	// instead of abruptly terminating the helper.
+	signal.Ignore(syscall.SIGPIPE)
 	syscall.Umask(0o077)
 	if err := os.Chdir("/"); err != nil {
 		return err

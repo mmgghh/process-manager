@@ -453,7 +453,9 @@ emitted):
   accepted into the socket transmit path.
 - `recv` = bytes returned by `tcp_recvmsg`/`udp_recvmsg` or bytes moved from the
   socket receive queue by `tcp_splice_read` (needed for rootlesskit port
-  forwarding).
+  forwarding). UDP receive bytes are measured when the datagram is dequeued for
+  the `udp_recvmsg`/`recvfrom` path (`__skb_try_recv_from_queue`), so a blocking
+  receive call already in progress when capture attaches is still covered.
 - Counts exclude IP/TCP/UDP headers, loopback Ethernet framing, TCP
   handshakes/control packets, and retransmissions; they are payload bytes on the
   socket application path, not frame/wire bytes. In the ADR live comparison,
@@ -654,20 +656,25 @@ make vendor
 GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off make build
 ```
 
-Opt-in integration and acceptance entry points (Phase 7 Task 20/21 adds
-`scripts/acceptance.sh`; default fixture mode requires no opt-ins):
+Acceptance entry points (`scripts/acceptance.sh` default fixture mode requires
+no opt-ins; live gates are explicit opt-ins):
 
 ```sh
 bash scripts/acceptance.sh
+PM_TEST_HOST=1 bash scripts/acceptance.sh
 PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock bash scripts/acceptance.sh
-PM_TEST_HELPER=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/tests/helper-smoke.sh
-PM_TEST_CAPTURE=1 bash scripts/acceptance.sh
+PM_TEST_HELPER=1 bash scripts/acceptance.sh
+PM_TEST_CAPTURE=1 PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock bash scripts/acceptance.sh
 PM_TEST_STRESS=1 bash scripts/acceptance.sh
+PM_TEST_HELPER=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/tests/helper-smoke.sh
 ```
 
-Live Docker, real-helper, live-capture, and stress checks are explicit opt-ins
-and required release gates fail on missing or mismatched environments rather
-than skipping. `PM_TEST_DOCKER_MODE`, `PM_TEST_DOCKER_HOST`, `PM_TEST_HELPER`,
+Live host comparison (`PM_TEST_HOST=1`), Docker (rootless or standard with an
+explicit Unix socket), real-helper, live-capture, and stress checks are explicit
+opt-ins; required gates fail on missing or mismatched environments rather than
+skipping. Live capture also requires the helper package installed with its
+sudoers rule and Docker environment variables for container-scope evidence.
+`PM_TEST_HOST`, `PM_TEST_DOCKER_MODE`, `PM_TEST_DOCKER_HOST`, `PM_TEST_HELPER`,
 `PM_TEST_CAPTURE`, and `PM_TEST_STRESS` are the acceptance gate variables.
 Packaging tests are `scripts/tests/deb-smoke.sh` and
 `scripts/tests/user-install_test.sh` (plus `debian/tests/smoke` and

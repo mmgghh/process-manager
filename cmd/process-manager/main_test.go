@@ -136,6 +136,7 @@ func TestPTYSmokeStartsRendersHeaderListsProcessesQuitsAndRestoresTerminal(t *te
 	}()
 
 	done := make(chan int, 1)
+	startedAt := time.Now()
 	go func() {
 		done <- run(nil, slave, slave, stderrFile)
 	}()
@@ -157,10 +158,15 @@ func TestPTYSmokeStartsRendersHeaderListsProcessesQuitsAndRestoresTerminal(t *te
 		}
 	}
 	waitFor("Process Inspector", 5*time.Second)
+	headerAt := time.Since(startedAt)
 	waitFor("PID", 5*time.Second)
 	waitFor("COMMAND", 5*time.Second)
 	waitFor("systemd", 5*time.Second)
-
+	firstFrame := time.Since(startedAt)
+	t.Logf("PTY cold start: header=%v first meaningful frame=%v", headerAt, firstFrame)
+	if firstFrame > 1500*time.Millisecond {
+		t.Fatalf("cold start to first meaningful frame = %v, budget is 1.5s", firstFrame)
+	}
 	if _, err := master.Write([]byte("q")); err != nil {
 		t.Fatalf("write q: %v", err)
 	}

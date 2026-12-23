@@ -3,7 +3,10 @@ package tui
 import (
 	"fmt"
 	"math"
+	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,6 +138,46 @@ func BenchmarkThreadList5000(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		app.Render(surface)
 	}
+}
+
+func TestSynthetic5000RowsRSSWithinBudget(t *testing.T) {
+	snap := syntheticSnapshot(5000)
+	app := NewApp(AppOptions{
+		Width: 120, Height: 40, Theme: DefaultTheme(), Now: testClock,
+		Hostname: "debian13", InitialSnapshot: &snap,
+	})
+	surface := NewSurface(120, 40)
+	app.Render(surface)
+	rss, hwm := readSelfStatusKB(t)
+	t.Logf("5000 synthetic rows memory: VmRSS=%d KiB (%.1f MiB) VmHWM=%d KiB (%.1f MiB)", rss, float64(rss)/1024, hwm, float64(hwm)/1024)
+	const budgetKB = 128 * 1024
+	if rss > budgetKB {
+		t.Fatalf("VmRSS = %d KiB exceeds 128 MiB budget with 5000 synthetic rows", rss)
+	}
+}
+
+func readSelfStatusKB(t *testing.T) (rssKB, hwmKB uint64) {
+	t.Helper()
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Skipf("/proc/self/status unavailable: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "VmRSS:":
+			rssKB, _ = strconv.ParseUint(fields[1], 10, 64)
+		case "VmHWM:":
+			hwmKB, _ = strconv.ParseUint(fields[1], 10, 64)
+		}
+	}
+	if rssKB == 0 {
+		t.Skip("VmRSS unavailable")
+	}
+	return rssKB, hwmKB
 }
 
 func TestThreadList5000MemoryAndNavigation(t *testing.T) {

@@ -91,6 +91,13 @@ func FuzzRedactURL(f *testing.F) {
 		"://baduser:badpass@proxy",
 		"",
 		"http://proxy:8080\r\n",
+		"http://\u202e:pass@proxy.example:3128",
+		"http://user:pass@[::1]:1080/?q=1#frag",
+		"HTTP_PROXY://bad",
+		"ftp://user:pass@host:21",
+		"http://user@host:8080",
+		"http://host:8080/path with spaces?token=secret#frag",
+		"socks5h://user:" + strings.Repeat("x", 300) + "@[fe80::1]:1080",
 	} {
 		f.Add(seed)
 	}

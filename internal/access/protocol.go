@@ -273,7 +273,10 @@ func DecodeResponse(data []byte) (Response, error) {
 		return Response{}, fmt.Errorf("%w: unsupported version", ErrProtocolVersion)
 	}
 	if err := DecodeStrict(trimmed, &resp); err != nil {
-		return Response{}, err
+		if errors.Is(err, ErrInvalidUTF8) || errors.Is(err, ErrTrailingData) || errors.Is(err, ErrInvalidFrame) {
+			return Response{}, err
+		}
+		return Response{}, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 	}
 	if resp.V != ProtocolVersion {
 		return Response{}, fmt.Errorf("%w: unsupported version", ErrProtocolVersion)
@@ -293,6 +296,9 @@ func DecodeResponse(data []byte) (Response, error) {
 		}
 		if len(data) > MaxStreamEventBytes {
 			return Response{}, ErrFrameTooLarge
+		}
+		if err := validateEvent(*resp.Event); err != nil {
+			return Response{}, fmt.Errorf("%w: %v", ErrInvalidResponse, err)
 		}
 		return resp, nil
 	}

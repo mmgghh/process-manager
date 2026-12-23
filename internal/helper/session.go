@@ -206,6 +206,11 @@ func (s *session) expireLocked(now time.Time) *access.RemoteError {
 		return &access.RemoteError{Code: access.CodeSessionExpired, Message: "session idle timeout"}
 	}
 	if s.pidFD != nil && s.pidFD.Exited() {
+		if s.capture != nil {
+			// Let the active capture provider observe target exit and emit its
+			// terminal target_exited summary; the next check closes the session.
+			return nil
+		}
 		s.closed = true
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "target exited"}
 	}
@@ -228,6 +233,11 @@ func (s *session) expiredNow() bool {
 		return true
 	}
 	if s.pidFD != nil && s.pidFD.Exited() {
+		if s.capture != nil {
+			// The capture provider polls the target and emits target_exited;
+			// avoid closing the connection before that terminal summary.
+			return false
+		}
 		s.closed = true
 		return true
 	}

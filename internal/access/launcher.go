@@ -156,17 +156,19 @@ func (t *processTransport) Close() error {
 		if t.stdout != nil {
 			_ = t.stdout.Close()
 		}
+		// Give the helper bounded time to finish synchronous cleanup (capture
+		// backend process-group reaping can take ~1-2s) before force-killing it.
 		select {
 		case <-t.done:
 			return
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(5 * time.Second):
 		}
 		if t.proc != nil {
 			_ = t.proc.Kill()
 		}
 		select {
 		case <-t.done:
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 		}
 	})
 	return nil

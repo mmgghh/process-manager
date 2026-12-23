@@ -236,6 +236,12 @@ func FuzzEnvelope(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0})
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff})
 	f.Add([]byte(`not json`))
+	f.Add([]byte{0x00, 0x00, 0x00, 0x10, '{', 0xff, '}'})
+	f.Add([]byte(`{"v":1,"id":18446744073709551615,"method":"capture.start","session":"s","params":{"duration":1}}`))
+	f.Add([]byte(`{"v":1,"id":1,"event":{"summary":{"reason":"completed","started_at":"2026-12-23T00:00:00Z","ended_at":"2026-12-23T00:00:01Z"}}}`))
+	f.Add([]byte(`{"v":1,"id":1,"error":{"code":"invalid_params","message":"bad\u0000"}}`))
+	f.Add([]byte(`[]`))
+	f.Add([]byte(`null`))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		env, err := DecodeEnvelope(data)

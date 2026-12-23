@@ -160,8 +160,14 @@ func FuzzProcStat(f *testing.F) {
 		"100 (worker) S 1 100 100 0 -1 4194304 100 0 0 0 25 5 0 0 20 0 4 0 5000 1000000 120",
 		"200 (web) (worker) name) S 100 200 200 0 -1 0 10 0 0 0 12 3 0 0 20 0 2 0 7000 900000 50",
 		"300 (kworker/0:0) S 2 0 0 0 -1 2097152 0 0 0 0 1 0 0 0 20 0 1 0 3000 0 0",
+		"400 (evil\x1b[2J\u202e) R 1 2 3 0 -1 0 0 0 0 0 1 2 0 0 20 0 1 0 18446744073709551615 0 0",
+		"500 (paren)with)parens) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23",
 		"",
 		"malformed",
+		"1 (unterminated S 1 2 3",
+		"2 () S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22",
+		"999999999999999999999999 (huge) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22",
+		"3 (neg) S -1 -2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22",
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))
@@ -190,6 +196,10 @@ func FuzzProcCmdline(f *testing.F) {
 		[]byte("weird\x00arg\xff\xfe\x00"),
 		[]byte("\x00\x00"),
 		[]byte("no-nul"),
+		[]byte("argv\x00--password=\"secret\"\x00\x1b[2J\u202e\n\t\x00"),
+		[]byte("\x00leading-empty\x00\x00trailing-empty\x00"),
+		[]byte("single-argument-without-nul"),
+		[]byte(strings.Repeat("a", 4096) + "\x00" + strings.Repeat("b", 4096)),
 	} {
 		f.Add(s)
 	}

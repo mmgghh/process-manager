@@ -24,6 +24,7 @@ type fakeScreen struct {
 	cells map[[2]int]fakeCell
 
 	initErr      error
+	initAt       time.Time
 	initCalls    atomic.Int32
 	finiCalls    atomic.Int32
 	suspendCalls atomic.Int32
@@ -52,8 +53,16 @@ func newFakeScreen(w, h int) *fakeScreen {
 }
 
 func (f *fakeScreen) Init() error {
+	f.mu.Lock()
+	f.initAt = time.Now()
+	f.mu.Unlock()
 	f.initCalls.Add(1)
 	return f.initErr
+}
+func (f *fakeScreen) initTime() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.initAt
 }
 func (f *fakeScreen) Fini()          { f.finiCalls.Add(1) }
 func (f *fakeScreen) Suspend() error { f.suspendCalls.Add(1); return nil }
@@ -145,6 +154,26 @@ func waitRun(t *testing.T, done <-chan error) error {
 		t.Fatalf("Run did not return")
 		return nil
 	}
+}
+
+func TestFirstFrameBudgetOnceScreenInitialized(t *testing.T) {
+	source := &fakeSource{snap: testSnapshot(testProc(1, 0, "init", "root", 1, 1024, 0, "init"))}
+	scr := newFakeScreen(120, 40)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tick := make(chan time.Time)
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, scr, Deps{Source: source, Tick: tick, Now: testClock})
+	}()
+	scr.waitShow(t)
+	elapsed := time.Since(scr.initTime())
+	t.Logf("first frame after screen init: %v", elapsed)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("first frame took %v after screen init, budget is 500ms", elapsed)
+	}
+	cancel()
+	_ = waitRun(t, done)
 }
 
 func TestRunRendersSanitizedContentHandlesResizeFocusAndQuit(t *testing.T) {

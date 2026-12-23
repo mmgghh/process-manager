@@ -128,6 +128,40 @@ func TestParserFixtureRecords(t *testing.T) {
 	}
 }
 
+func TestParserAcceptsBPFtraceAttachPreambleBeforeReady(t *testing.T) {
+	fixed := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	p := newCaptureParser(func() time.Time { return fixed })
+	if rec, err := p.parse("Attaching 16 probes..."); err != nil || rec.Kind != recordBlank {
+		t.Fatalf("attach preamble = %+v, %v; want ignored blank record", rec, err)
+	}
+	if _, err := p.parse("PM_READY|v1"); err != nil {
+		t.Fatalf("PM_READY after preamble: %v", err)
+	}
+	line := evRecord(1000, 1234, "tcp", "sent", "4", "127.0.0.1", 8080, "127.0.0.1", 40000, 100, 77, 99)
+	if rec, err := p.parse(line); err != nil || rec.Kind != recordEvent {
+		t.Fatalf("event after preamble = %+v, %v", rec, err)
+	}
+	// Preamble grammar is strict and only accepted before ready.
+	for _, bad := range []string{
+		"Attaching probes...",
+		"Attaching 16 probes...extra",
+		"Attaching -1 probes...",
+		"Attaching 16 probes",
+	} {
+		pb := newCaptureParser(func() time.Time { return fixed })
+		if _, err := pb.parse(bad); err == nil {
+			t.Errorf("malformed preamble %q accepted", bad)
+		}
+	}
+	pAfter := newCaptureParser(func() time.Time { return fixed })
+	if _, err := pAfter.parse("PM_READY|v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pAfter.parse("Attaching 16 probes..."); err == nil {
+		t.Fatal("attach preamble after PM_READY accepted")
+	}
+}
+
 func FuzzCaptureParser(f *testing.F) {
 	seeds := []string{
 		"PM_READY|v1",
@@ -138,6 +172,23 @@ func FuzzCaptureParser(f *testing.F) {
 		"",
 		"garbage",
 		"PM_EVT|v1|100|1234|tcp|sent|4|127.0.0.1",
+		"PM_READY|v1",
+		"Attaching 16 probes...",
+		"Attaching 0 probes...",
+		"Attaching 16 probes...",
+		"PM_READY|v1\r",
+		"PM_READY|v1 ",
+		"Lost 0 events",
+		"Lost 18446744073709551615 events",
+		"Lost -1 events",
+		"PM_EVT|v1|18446744073709551615|2147483647|udp|sent|4|255.255.255.255|65535|0.0.0.0|65535|18446744073709551615|18446744073709551615|18446744073709551615",
+		"PM_EVT|v1|0001|0|tcp|recv|6|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF|0|00000000000000000000000000000000|1|1|0|0",
+		"PM_UNSUP|v1|100|1234|udp|recv|1|77|99|4294967295",
+		"PM_EVT|v1||1234|tcp|sent|4|127.0.0.1|8080|127.0.0.1|40000|100|77|99",
+		"PM_EVT|v1|100|1234|icmp|sent|4|127.0.0.1|8080|127.0.0.1|40000|100|77|99",
+		"PM_EVT|v1|100|1234|tcp|sent|4|127.0.0.1|65536|127.0.0.1|40000|100|77|99",
+		"PM_EVT|v1|100|1234|tcp|sent|4|127.0.0.1|8080|127.0.0.1|40000|0|77|99",
+		strings.Repeat("A", 4096),
 	}
 	for _, s := range seeds {
 		f.Add(s)

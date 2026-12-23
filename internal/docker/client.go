@@ -61,6 +61,11 @@ type ClientOptions struct {
 	CallTimeout      time.Duration
 	MaxResponseBytes int64
 	MaxContainers    int
+	// ProcRoot and CgroupRoot locate procfs and cgroup v2 data used to
+	// reconcile container host PID, cgroup ID, network namespace inode, and
+	// container PID when Docker inspect omits them (as current engines do).
+	ProcRoot   string
+	CgroupRoot string
 }
 
 // Client is a GET-only local Docker Engine HTTP client over one Unix socket.
@@ -140,6 +145,12 @@ func newClientWithOptions(engine model.DockerEngine, opts ClientOptions) *Client
 	}
 	if opts.MaxContainers <= 0 {
 		opts.MaxContainers = DefaultMaxContainers
+	}
+	if opts.ProcRoot == "" {
+		opts.ProcRoot = "/proc"
+	}
+	if opts.CgroupRoot == "" {
+		opts.CgroupRoot = "/sys/fs/cgroup"
 	}
 	dialer := &net.Dialer{Timeout: opts.CallTimeout}
 	tr := &http.Transport{
@@ -716,6 +727,7 @@ func (c *Client) fetchInspect(ctx context.Context, key, apiVersion string) (mode
 	if parseErr != nil {
 		return model.Container{}, parseErr
 	}
+	c.enrichContainerFromProc(&container)
 	return container, nil
 }
 

@@ -428,3 +428,38 @@ func TestServeProtocolAndFrameLimits(t *testing.T) {
 }
 
 var _ = os.ErrNotExist
+
+type blockedReadConn struct {
+	release chan struct{}
+	once    sync.Once
+}
+
+func (c *blockedReadConn) Read(p []byte) (int, error) {
+	<-c.release
+	return 0, io.EOF
+}
+func (c *blockedReadConn) Write(p []byte) (int, error) { return len(p), nil }
+func (c *blockedReadConn) Close() error {
+	// Simulate real os.Stdin close not unblocking an in-flight pipe read.
+	return nil
+}
+func (c *blockedReadConn) unblock() { c.once.Do(func() { close(c.release) }) }
+
+func TestServeReturnsOnShutdownWithBlockedRead(t *testing.T) {
+	h := newHarness(t)
+	conn := &blockedReadConn{release: make(chan struct{})}
+	defer conn.unblock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, conn, h.deps()) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve on shutdown with blocked read error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Serve blocked on stdin read after shutdown")
+	}
+}

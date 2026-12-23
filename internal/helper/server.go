@@ -260,6 +260,26 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 	}()
 	defer close(stopTicker)
 
+	waitStreamClosed := func(st *CaptureStream, timeout time.Duration) {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for {
+			select {
+			case _, ok := <-st.Events:
+				if !ok {
+					return
+				}
+			case <-timer.C:
+				return
+			}
+		}
+	}
+	stopStream := func(st *CaptureStream) {
+		st.cancelCapture()
+		waitStreamClosed(st, 5*time.Second)
+		st.releaseCapture()
+	}
+
 	handleStream := func(id uint64, st *CaptureStream) {
 		resp, err := access.NewResultResponse(id, st.Start)
 		if err != nil {
@@ -267,37 +287,23 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 				setFatal(werr)
 				shutdown()
 			}
-			st.cancelCapture()
-			st.releaseCapture()
+			stopStream(st)
 			return
 		}
 		if werr := writeResp(resp); werr != nil {
 			setFatal(werr)
 			shutdown()
-			st.cancelCapture()
-			st.releaseCapture()
+			stopStream(st)
 			return
 		}
 		sawSummary := false
 		for {
 			select {
 			case <-runCtx.Done():
-				st.cancelCapture()
-				// Drain briefly so a provider that emits its terminal summary
-				// on cancellation never blocks forever on an abandoned channel.
-				timer := time.NewTimer(250 * time.Millisecond)
-				for draining := true; draining; {
-					select {
-					case _, ok := <-st.Events:
-						if !ok {
-							draining = false
-						}
-					case <-timer.C:
-						draining = false
-					}
-				}
-				timer.Stop()
-				st.releaseCapture()
+				// Cancel and wait for the provider to reap its backend and
+				// remove temporary scripts before Serve returns and the helper
+				// process exits.
+				stopStream(st)
 				return
 			case ev, ok := <-st.Events:
 				if !ok {
@@ -313,6 +319,7 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 							}
 						}
 					}
+					st.cancelCapture()
 					st.releaseCapture()
 					return
 				}
@@ -329,6 +336,7 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 					if r, e := access.NewEventResponse(id, summary); e == nil {
 						_ = writeResp(r)
 					}
+					waitStreamClosed(st, 5*time.Second)
 					st.releaseCapture()
 					return
 				}
@@ -345,17 +353,20 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 								shutdown()
 							}
 						}
+						waitStreamClosed(st, 5*time.Second)
 						st.releaseCapture()
 						return
 					}
 					setFatal(werr)
 					shutdown()
-					st.cancelCapture()
-					st.releaseCapture()
+					stopStream(st)
 					return
 				}
 				if sawSummary {
+					// Ensure the provider goroutine has completed its deferred
+					// backend cleanup before the stream handler releases the run.
 					st.cancelCapture()
+					waitStreamClosed(st, 5*time.Second)
 					st.releaseCapture()
 					return
 				}
@@ -367,8 +378,39 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 		return writeResp(access.NewErrorResponse(id, &access.RemoteError{Code: code, Message: message}))
 	}
 
+	type frameRead struct {
+		payload []byte
+		err     error
+	}
+	frames := make(chan frameRead, 1)
+	go func() {
+		for {
+			payload, err := access.ReadFrame(conn, access.MaxRequestBytes)
+			select {
+			case frames <- frameRead{payload: payload, err: err}:
+			case <-stopCh:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	for {
-		payload, err := access.ReadFrame(conn, access.MaxRequestBytes)
+		var payload []byte
+		var err error
+		select {
+		case <-stopCh:
+			return getFatal()
+		case fr := <-frames:
+			select {
+			case <-stopCh:
+				return getFatal()
+			default:
+			}
+			payload, err = fr.payload, fr.err
+		}
 		if err != nil {
 			select {
 			case <-stopCh:

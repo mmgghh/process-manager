@@ -1,6 +1,7 @@
 package sockets
 
 import (
+	"bytes"
 	"errors"
 	"net/netip"
 	"os"
@@ -254,6 +255,10 @@ func FuzzNetlinkParse(f *testing.F) {
 	}
 	f.Add([]byte{})
 	f.Add([]byte{0x10, 0, 0, 0, 0x14, 0, 0x02, 0, 1, 0, 0, 0, 0, 0, 0, 0})
+	f.Add([]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 0x14, 0, 0x02, 0, 1, 0, 0, 0, 0, 0, 0, 0})
+	f.Add([]byte{0x14, 0, 0, 0, 0x10, 0, 0x02, 0, 42, 0, 0, 0, 0, 0, 0, 0})
+	f.Add(append([]byte{0x1c, 0, 0, 0, 0x14, 0, 0x02, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0}, bytes.Repeat([]byte{0xff}, 16)...))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _ = parseNetlinkDump(data, 42, model.TransportTCP)
 		_, _ = parseNetlinkDump(data, 43, model.TransportUDP)

@@ -342,7 +342,7 @@ func TestScriptContainsNoUserControlledText(t *testing.T) {
 	if strings.Contains(script, sentinel) || strings.Contains(script, "__PID__") || strings.Contains(script, "__CGROUP_ID__") {
 		t.Fatalf("script contains sentinel or unreplaced placeholder")
 	}
-	for _, want := range []string{"1234", "77", "8080", "99", "PM_READY|v1", "PM_EVT|v1", "udpv6_sendmsg", "skc_v6_daddr"} {
+	for _, want := range []string{"1234", "77", "8080", "99", "PM_READY|v1", "PM_EVT|v1", "udpv6_sendmsg", "__skb_try_recv_from_queue", "skc_v6_daddr"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("rendered script missing %q", want)
 		}

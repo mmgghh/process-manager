@@ -128,6 +128,26 @@ func parseCaptureDir(raw string) (string, error) {
 	}
 }
 
+// isBPFtraceAttachPreamble recognizes the single informational line emitted
+// by Debian bpftrace 0.23.2 on stdout before BEGIN ("Attaching N probes...").
+// It is accepted only before PM_READY; strict numeric grammar prevents using
+// it as a channel for arbitrary backend output.
+func isBPFtraceAttachPreamble(line string) bool {
+	if !strings.HasPrefix(line, "Attaching ") || !strings.HasSuffix(line, " probes...") {
+		return false
+	}
+	n := strings.TrimSuffix(strings.TrimPrefix(line, "Attaching "), " probes...")
+	if n == "" {
+		return false
+	}
+	for _, r := range n {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseCaptureAddr(family int, raw string) (netip.Addr, error) {
 	switch family {
 	case 4:
@@ -177,6 +197,9 @@ func (p *captureParser) applyTimestamp(nsecs uint64) (time.Time, error) {
 
 func (p *captureParser) parse(line string) (captureRecord, error) {
 	if line == "" {
+		return captureRecord{Kind: recordBlank}, nil
+	}
+	if !p.ready && !p.sawData && isBPFtraceAttachPreamble(line) {
 		return captureRecord{Kind: recordBlank}, nil
 	}
 	if strings.HasPrefix(line, "Lost ") {

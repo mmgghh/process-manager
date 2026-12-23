@@ -444,6 +444,36 @@ func TestSlowDetailDoesNotBlockListRefresh(t *testing.T) {
 	}
 }
 
+func TestNewCoordinatorInitializesNetworkScopesUnderLock(t *testing.T) {
+	// Regression test for the startLocked/runScope race: initial network
+	// scopes must be registered under the coordinator mutex before their
+	// goroutines can read the running map.
+	for i := 0; i < 40; i++ {
+		clk := newFakeClock()
+		netSrc := &fakeNetworkSource{
+			sockets: model.SocketSnapshot{State: model.Measured, ObservedAt: clk.Now(),
+				Sockets: []model.Socket{{ID: model.SocketID{Transport: model.TransportTCP, Local: mustAddrPort("127.0.0.1:80"), Inode: 1}, State: model.SocketListen}}},
+			owners: model.OwnerMap{},
+			rates:  model.RateSnapshot{State: model.Measured, ObservedAt: clk.Now(), Rates: map[model.SocketID]model.SocketRate{}},
+			containers: model.ContainerSnapshot{State: model.Measured, ObservedAt: clk.Now(),
+				Engine: model.DockerEngine{SocketPath: "/run/user/1000/docker.sock", Mode: model.DockerModeRootless}},
+		}
+		c := NewCoordinator(Options{Network: netSrc, Clock: clk, Interval: time.Hour})
+		seen := map[Scope]bool{}
+		deadline := time.After(2 * time.Second)
+		for !(seen[ScopeSockets] && seen[ScopeContainer]) {
+			select {
+			case upd := <-c.Updates():
+				seen[upd.Scope] = true
+			case <-deadline:
+				c.Close()
+				t.Fatalf("iteration %d: timed out waiting for initial network updates: %v", i, seen)
+			}
+		}
+		c.Close()
+	}
+}
+
 func TestCoordinatorPauseStopsAutoRefreshAndResumeRefreshesImmediately(t *testing.T) {
 	clk := newFakeClock()
 	src := &controlledSource{}

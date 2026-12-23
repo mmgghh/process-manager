@@ -1,60 +1,64 @@
-# Performance Report
+# Performance and Hardening Evidence
 
-This is the Phase 3 (Tasks 7–9) first version of the performance record. Task 20
-will finalize the full release evidence (first-frame measurements, live host
-stress, and all release-gate runs).
+This is the final Phase 7 (Task 20) evidence record. It separates deterministic
+fixture/synthetic measurements from opt-in live-host, live-capture/helper, and
+real-workload stress results; synthetic data is never presented as real-host
+stress.
 
 ## Machine and toolchain
 
-- Host: `mg1`, Debian GNU/Linux 13 (trixie), kernel
+- Host: `mg1`, Debian GNU/Linux 13 (trixie) 13.8, kernel
   `6.12.121+deb13-amd64` (2026-12-06), x86_64
 - CPU: Intel(R) Core(TM) i7-6500U CPU @ 2.50GHz, 4 logical CPUs (2 cores × 2 threads)
 - Memory: 15 GiB RAM, no swap
-- Go: `go1.26.0 linux/amd64`
+- Go: `go1.26.0 linux/amd64` for all default/race/fuzz/benchmark/acceptance
+  commands (`GOTOOLCHAIN=go1.26.0`). `govulncheck` was also run with
+  `go1.26.12`; see [Vulnerability scan](#vulnerability-scan).
 - UI library: `github.com/gdamore/tcell/v3 v3.6.0`
+- Backend/tools: `/usr/bin/bpftrace` `bpftrace v0.23.2` (Debian `0.23.2-1`),
+  rootless Docker `29.10.1` at `/run/user/1000/docker.sock`, `ps`/`ss` host
+  oracles, `tcpdump 4.99.5` ground-truth oracle (ADR 0001 references), `cc` for
+  live stress helpers
 - Date measured: 2026-12-23
 
-All results below are from deterministic synthetic fixtures run as an ordinary
-unprivileged user; they are not a substitute for the opt-in real-host stress
-measurement required by Task 20.
+## Fixture and synthetic evidence
 
-## Input-to-render budget (5,000 synthetic process rows)
+All commands below were rerun on the final code as an ordinary unprivileged user
+without sudo, Docker, or root-only setup.
+
+### Input-to-render budget (5,000 synthetic process rows)
 
 Test: `TestNavigation5000RowsWithinBudget` in `internal/tui/perf_test.go`.
 It synthesizes 5,000 process rows and drives 200 navigation key events
 (up/down, `j`/`k`, PageUp/PageDown, Home/End), timing `App.Update` plus
 `App.Render` into a 120×40 `Surface` for each event.
 
-Measured on the machine above:
-
-- p95 event-to-rendered-frame: **0.68 ms** (680.446 µs)
-- max over 200 events: **1.02 ms** (1.024454 ms)
-- budget: p95 ≤ 100 ms — **PASS** (over 100× headroom)
-
-Verification command:
-
 ```sh
 GOTOOLCHAIN=go1.26.0 go test -count=1 -run TestNavigation5000RowsWithinBudget -v ./internal/tui
 GOTOOLCHAIN=go1.26.0 go test -count=1 -run TestNavigation5000RowsWithinBudget -count=5 ./internal/tui
 ```
 
-Both passed; the `-count=5` run completed in 1.9 s.
+Five runs passed:
 
-## Benchmarks (5,000 rows / 5,000 threads)
+- p95 event-to-rendered-frame: **0.59–1.01 ms** (best 0.590 ms, worst 1.010 ms)
+- max over 200 events: **0.69–7.67 ms**
+- budget: p95 ≤ 100 ms — **PASS** (>100× headroom)
 
-Command:
+### Benchmarks (5,000 rows / 5,000 threads)
 
 ```sh
-GOTOOLCHAIN=go1.26.0 go test -run=^$ -bench 'BenchmarkProcessListRender5000|BenchmarkSearch5000|BenchmarkThreadList5000' -benchmem -benchtime=2s ./internal/tui
+GOTOOLCHAIN=go1.26.0 go test -run=^$ \
+  -bench 'BenchmarkProcessListRender5000|BenchmarkSearch5000|BenchmarkThreadList5000' \
+  -benchmem -benchtime=2s ./internal/tui
 ```
+
+Measured on the machine above (`-4` logical CPUs):
 
 | Benchmark | Time/op | Memory/op | Allocs/op |
 | --- | --- | --- | --- |
-| `BenchmarkProcessListRender5000` | 348,616 ns (~0.35 ms) | 15,449 B | 1,171 |
-| `BenchmarkSearch5000` | 2,866,590 ns (~2.87 ms) | 4,725,984 B | 5,005 |
-| `BenchmarkThreadList5000` | 174,365 ns (~0.17 ms) | 6,936 B | 526 |
-
-Notes:
+| `BenchmarkProcessListRender5000` | 357,122 ns (~0.36 ms) | 15,961 B | 1,162 |
+| `BenchmarkSearch5000` | 2,770,757 ns (~2.77 ms) | 4,725,984 B | 5,005 |
+| `BenchmarkThreadList5000` | 170,443 ns (~0.17 ms) | 6,616 B | 522 |
 
 - `BenchmarkProcessListRender5000` renders a 120×40 frame from a 5,000-row
   snapshot; only visible rows are formatted (virtualized).
@@ -63,48 +67,236 @@ Notes:
 - `BenchmarkThreadList5000` renders the details Threads tab for one process
   with 5,000 threads; only the visible thread window is formatted.
 
-## Synthetic memory probe
+### Synthetic memory budget (5,000 rows)
 
-A temporary probe built a 5,000-process snapshot, a 5,000-thread list, an
-`App`, and rendered a 120×40 frame, then read `/proc/self/status`:
+Test: `TestSynthetic5000RowsRSSWithinBudget` in `internal/tui/perf_test.go`.
+It builds a 5,000-process snapshot and `App`, renders a 120×40 frame, and reads
+`/proc/self/status`:
 
-- `VmHWM`: 32,204 kB (~31.4 MiB)
+```sh
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run TestSynthetic5000RowsRSSWithinBudget -v ./internal/tui
+```
 
-The release budget is RSS ≤ 128 MiB with 5,000 synthetic rows. The probe is
-evidence for the fixture path only; Task 20 will re-measure with the final
-application and live workloads.
+- `VmRSS`: **34,112 KiB (~33.3 MiB)**
+- `VmHWM`: **34,112 KiB (~33.3 MiB)**
+- budget: RSS ≤ 128 MiB — **PASS** (~4× headroom)
+- This is the fixture/synthetic path only; live stress RSS is recorded
+  separately below.
 
-## Watch, pause, and stale-generation lifecycle
+### First-frame budgets
 
-Deterministic fake-clock/timer tests cover the watch lifecycle:
+Two tests cover the two first-frame requirements:
 
-- `internal/collector/coordinator_test.go`:
-  - `TestOneInFlightRefreshPerScope` — one active refresh per scope, coalesced
-    capacity-one pending trigger.
-  - `TestRefreshDoesNotOverlapAfterSlowTick` — next automatic list refresh is
-    scheduled one second after completion, never on a catch-up/overlap ticker.
-  - `TestStaleGenerationCannotUpdateCurrentView`,
-    `TestCancelDetailOnTargetChange`,
-    `TestSlowDetailDoesNotBlockListRefresh`.
-  - `TestCoordinatorPauseStopsAutoRefreshAndResumeRefreshesImmediately`.
-- `internal/tui/watch_test.go`:
-  - `TestSlowScanKeepsInputResponsiveAndShowsAge` — input-to-render remains
-    under 100 ms while a slow scan is blocked, and the previous data age is
-    displayed.
-  - `TestPauseStopsAutomaticRefreshButAdvancesAgeLabel`,
-    `TestResumeTriggersImmediateRefresh`,
-    `TestSelectionSurvivesReorderByProcessID`.
+1. **After screen initialization (fixture, ≤ 500 ms):**
+   `TestFirstFrameBudgetOnceScreenInitialized` in `internal/tui/screen_test.go`
+   measures from fake `Screen.Init` completion to the first `Show`:
+   ```sh
+   GOTOOLCHAIN=go1.26.0 go test -count=1 -run TestFirstFrameBudgetOnceScreenInitialized -v ./internal/tui
+   ```
+   - measured: **2.51 ms** — PASS (budget 500 ms).
 
-## Verification summary for this measurement run
+2. **Cold start including terminal negotiation (PTY, ≤ 1.5 s):**
+   `TestPTYSmokeStartsRendersHeaderListsProcessesQuitsAndRestoresTerminal` in
+   `cmd/process-manager/main_test.go` launches the app on a real `/dev/ptmx`
+   PTY, sets raw mode/negotiation, waits for the meaningful process frame, then
+   quits with `q` and asserts termios restoration:
+   ```sh
+   GOTOOLCHAIN=go1.26.0 go test -count=1 -run TestPTYSmokeStartsRendersHeaderListsProcessesQuitsAndRestoresTerminal -v ./cmd/process-manager
+   ```
+   - header visible: **13.4 ms**
+   - first meaningful frame (`PID`/`COMMAND`/`systemd`/process rows):
+     **181.2 ms** — PASS (budget 1.5 s).
+
+## Live host evidence (`PM_TEST_HOST=1`)
+
+Command:
+
+```sh
+PM_TEST_HOST=1 bash scripts/acceptance.sh
+```
+
+`TestLiveHostProcessAndSocketOracle` compares real procfs snapshots against
+`ps`/procfs and `sockets.Dump` against `ss -H -tunap` on equivalent windows,
+validates argv boundaries/argv safety, verifies the live `systemd` resolver
+membership (typed scope membership, no false service ownership), and checks an
+operator-supplied loopback proxy endpoint against a real local listener and
+observed peer (no credentials in evidence). Result: **PASS**.
+
+- Live list refresh (300 visible host processes, 10 samples):
+  median **94.3 ms**, p95 **114.6 ms**
+- Live host oracle comparison: PID/PPID/user/state/threads/start time/uptime/
+  exe/argv/RSS/PSS/swap matched within the documented tolerances.
+- Live proxy loopback endpoint association: listener and observed peer matched
+  with protocol `protocol unknown`; no credential sentinels in JSON evidence.
+- This live host measurement is separate from the synthetic 5,000-row numbers.
+
+## Live stress evidence (`PM_TEST_STRESS=1`)
+
+Command (`scripts/acceptance.sh` requires `cc` and performs resource checks for
+process/thread limits and available memory before running):
+
+```sh
+PM_TEST_STRESS=1 bash scripts/acceptance.sh
+```
+
+The stress test compiles and runs bounded C helpers that are cleaned up by
+process group/descendant monitoring. Result: **PASS**.
+
+### 5,000 real processes
+
+- spawned real child processes: **5,000** (fork setup/settle: **405.9 ms**)
+- live procfs snapshot rows: **5,304** (includes existing host processes)
+- initial live snapshot scan: **1.612 s**
+- live snapshot refresh p95 (5 samples): **1.432 s**
+  - This exceeds the 1 s watch target for ~5,300 live processes; the async
+    coordinator never overlaps scans and input remains responsive, showing data
+    age while a slow scan is in flight.
+- navigation/rendering p95 over 200 events with that live snapshot:
+  **7.03 ms**, max **15.66 ms** (budget p95 ≤ 100 ms — PASS)
+- test process memory during live stress: `VmRSS` **61,920 KiB (~60.5 MiB)**,
+  `VmHWM` **65,200 KiB (~63.7 MiB)** (≤ 128 MiB — PASS)
+- cleanup: all 5,000 children gone; no residual helper processes.
+
+### 5,000 real threads in one process
+
+- actual `/proc/<pid>/task` entries: **5,000** (main + 4,999 worker pthreads)
+- `procfs.Reader.Threads` scan: **133.9 ms**, state `Measured`, 5,000 entries,
+  not truncated
+- TUI Threads-tab navigation/render p95 over 100 events: **201 µs**
+- test process memory: `VmRSS` **20,892 KiB (~20.4 MiB)**
+- cleanup: helper process and all threads gone.
+
+## Live capture, real helper, and Docker evidence
+
+Commands (helper package temporarily installed for the run; see progress report
+for cleanup):
+
+```sh
+PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock bash scripts/acceptance.sh
+PM_TEST_HELPER=1 bash scripts/acceptance.sh
+PM_TEST_CAPTURE=1 PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock bash scripts/acceptance.sh
+```
+
+All passed. Capture backend evidence recorded from the live run:
+
+- backend: `/usr/bin/bpftrace`, exact version **`bpftrace v0.23.2`**, Debian
+  `0.23.2-1`; declared byte scope **`socket_app_bytes`**
+- elevated context: ordinary user UID 1000 → real `/usr/bin/sudo -n -- /usr/libexec/process-manager/helper`
+  (root helper); package files `755 root:root` / sudoers conffile
+  `440 root:root`, `visudo -cf` parsed OK. Automated non-interactive run used a
+  temporary host NOPASSWD drop-in for the exact helper because the installed
+  conffile intentionally requires sudo authentication and host
+  `/etc/sudoers.d/99-passwordless` sorts before it; interactive `sudo -v`
+  prompt is not automatable and was skipped in the launcher test runner
+  (launcher argv/env sequencing verified by unit tests). Temporary helper
+  package/rule were purged/removed after evidence collection.
+- process scope (IPv4+IPv6 TCP+UDP exchanges; each exchange 0.11–0.25 ms, all
+  well under 1 s): 4 flows, exact bytes sent/received
+  (TCP 800/1200, UDP 400/600 per family), observed_in_scope 8, dropped 0,
+  out-of-scope 0; unrelated decoy traffic excluded; stop teardown 1.13 s.
+- local-port scope (host netns, TCP+UDP on same port): 2 flows exact bytes,
+  dropped 0; closed scope-specific API calls rejected out-of-scope.
+- container scope (rootless `python:3.12-slim`, published loopback TCP/UDP):
+  2 flows exact bytes (local port 18080), observed_in_scope 4, dropped 0,
+  out-of-scope 0, attributed to container cgroup/netns; cgroup ID/netns inode
+  and container PID 1 reconciled from kernel state.
+- rootless published-port scope (host forwarder): 2 flows exact bytes,
+  dropped 0, host-forwarder attribution split from container backend.
+- remote filters: matching remote address+port captured exactly one matching
+  TCP flow; wrong remote port returned cancelled with 0 observations/flows/drops
+  (not provider error).
+- lifecycle: default duration 10 s, early stop cancelled with stop teardown
+  1.17 s; silent-frontend 1 s capture expired with no frontend stop (observed
+  window 3.63 s wall incl. attach/teardown; reason `expired`); target exit
+  produced `target_exited`; frontend disconnect removed the backend process and
+  temporary script and helper exited with no residual processes.
+- denied vs zero/drops: unprivileged capability probe returned
+  `available=false`, state `Denied`, reason `root required for BPF probe`
+  (not a zero capture). Live 20,000 one-byte UDP burst produced
+  11,262 observations, 8,738 dropped, 1 flow, 0 unsupported, 0 out-of-scope;
+  drops were surfaced separately and not presented as clean zero traffic.
+- temporary scripts `/tmp/process-manager-capture-*.bt` and helper/bpftrace
+  process groups were verified absent after every terminal condition.
+- Docker live (`rootless` mode asserted against engine `/info`
+  `SecurityOptions` by both product client and independent `docker info`):
+  loopback-published TCP/UDP traffic matched mapping/container port 18080,
+  PID translation showed the container host PID from inspect and container PID 1 from NSpid,
+  rootless binding attribution was `rootless_forwarder` (restricted backend),
+  and unique container cleanup removed only the created ID after verification.
+
+## Verification summary
 
 ```sh
 GOTOOLCHAIN=go1.26.0 go test -count=1 ./...
-GOTOOLCHAIN=go1.26.0 go test -count=1 -race ./internal/collector ./internal/tui ./internal/search
-GOTOOLCHAIN=go1.26.0 go test -run=^$ -fuzz=FuzzSanitizeDisplay -fuzztime=3s ./internal/tui
-GOTOOLCHAIN=go1.26.0 go vet ./...
+GOTOOLCHAIN=go1.26.0 go test -race -count=1 ./...
+GOTOOLCHAIN=go1.26.0 go test -race -count=100 ./internal/collector
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzProcStat$ -fuzztime=3s ./internal/procfs
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzProcCmdline$ -fuzztime=3s ./internal/procfs
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzNetlinkParse$ -fuzztime=3s ./internal/sockets
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzRedactURL$ -fuzztime=3s ./internal/proxy
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzEnvelope$ -fuzztime=3s ./internal/access
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzCaptureParser$ -fuzztime=3s ./internal/helper
+GOTOOLCHAIN=go1.26.0 go test -count=1 -run=^$ -fuzz=^FuzzSanitizeDisplay$ -fuzztime=3s ./internal/tui
 gofmt -l .
+GOTOOLCHAIN=go1.26.0 go vet ./...
 make build
+bash scripts/acceptance.sh
+bash scripts/tests/docs_test.sh
+bash scripts/tests/licenses_test.sh
+shellcheck scripts/acceptance.sh scripts/*.sh scripts/tests/*.sh
 ```
 
-All passed; see the Phase 3 progress report for live PTY smoke output and
-per-task details.
+- Default suite: **PASS** (all packages including `tests/acceptance`).
+- Race suite: **PASS**; repeated collector race run (`-race -count=100`)
+  passed after fixing the `NewCoordinator` unlocked `startLocked` race.
+- Fuzz smoke passes: all 7 required targets passed 3 s each:
+  - `FuzzProcStat`: 126,819 execs, 32 new interesting
+  - `FuzzProcCmdline`: 79,915 execs
+  - `FuzzNetlinkParse`: 74,813 execs, 9 new interesting
+  - `FuzzRedactURL`: 188,519 execs, 31 new interesting
+  - `FuzzEnvelope`: 63,717 execs, 24 new interesting
+  - `FuzzCaptureParser`: 44,112 execs, 2 new interesting
+  - `FuzzSanitizeDisplay`: 3,144 execs
+- `gofmt -l .` clean; `go vet ./...` clean; `make build` static binaries
+  produced.
+
+## Vulnerability scan
+
+```sh
+PATH="/tmp/opencode/bin:$PATH" GOTOOLCHAIN=go1.26.0 govulncheck ./...
+PATH="/tmp/opencode/bin:$PATH" GOTOOLCHAIN=go1.26.12 govulncheck ./...
+```
+
+- With the minimum/default local Go **1.26.0** toolchain, `govulncheck` exited
+  3 reporting 30 standard-library vulnerabilities (e.g. `crypto/x509`,
+  `net/http`, `net/url`, `net/textproto`, `crypto/tls`) fixed in Go
+  1.26.1–1.26.12; it reported no called vulnerability in third-party module
+  code (11 advisory entries in imported packages and 12 in required modules
+  were not reachable).
+- With the patched **Go 1.26.12** toolchain: `No vulnerabilities found.` (exit
+  0).
+- Release builds and CI should pin a patched Go 1.26.x toolchain (1.26.12 or
+  later at the time of this run) while keeping the `go 1.26.0` minimum declared
+  in `go.mod`. Default test commands remain green with `GOTOOLCHAIN=go1.26.0`.
+
+## Unverified combinations and limits
+
+- Standard Docker live mode was not executed on this Debian 13 host (only
+  rootless Docker 29.10.1 is available); standard-Docker live CI and its
+  loopback published-port capture attribution remain Phase 7 Task 21 live
+  matrix items and must be reported as unverified until run there.
+- Real interactive `sudo -v` password prompt could not be automated
+  non-interactively; the exact launcher argv/environment/suspend-resume flow is
+  covered by unit tests and the live helper run exercised real
+  `sudo -n -- /usr/libexec/process-manager/helper` through a temporary
+  NOPASSWD drop-in for the exact helper path.
+- The 30-minute helper absolute TTL was not waited out live; expiry/close
+  behavior is covered by fake-clock helper/TUI tests plus live simulated expiry
+  tick and live navigation/selection/revoke rejection.
+- Live host/stress measurements reflect the documented Debian 13.8 runner
+  above; other hardware, kernels, or Docker versions were not measured.
+- Known capture backend limits (documented in ADR 0001/README): large
+  `bpftrace` startup/teardown (~1.1–1.3 s), ~135–145 MiB backend RSS, lossy
+  perf ring under micro-syscall bursts (drops surfaced), IPv6 flows are
+  validated live through process scope in the product script, and
+  zero-copy/kernel-TLS/io_uring paths are not separately probed.
