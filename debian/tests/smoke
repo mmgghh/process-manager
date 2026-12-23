@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Autopkgtest-friendly smoke test for the installed Debian packages.
+# Runs as an ordinary user when possible; root is used only for visudo if the
+# test runner provides it (or passwordless sudo is available).
+set -euo pipefail
+
+fail() {
+  echo "smoke: $*" >&2
+  exit 1
+}
+
+have_file() {
+  local path="$1"
+  [[ -e "$path" || -e "$path.gz" ]] || fail "missing installed file: $path"
+}
+
+# 1. Package files and metadata.
+for path in \
+  /usr/bin/process-manager \
+  /usr/libexec/process-manager/helper \
+  /etc/sudoers.d/process-manager \
+  /usr/share/man/man1/process-manager.1 \
+  /usr/share/man/man8/process-manager-helper.8 \
+  /usr/share/doc/process-manager/README.md \
+  /usr/share/doc/process-manager/LICENSE \
+  /usr/share/doc/process-manager/THIRD_PARTY_NOTICES.md \
+  /usr/share/doc/process-manager-helper/README.md \
+  /usr/share/doc/process-manager-helper/LICENSE \
+  /usr/share/doc/process-manager-helper/THIRD_PARTY_NOTICES.md \
+  /usr/share/doc/process-manager/copyright \
+  /usr/share/doc/process-manager-helper/copyright; do
+  have_file "$path"
+done
+[[ -x /usr/bin/process-manager ]] || fail "/usr/bin/process-manager is not executable"
+[[ -x /usr/libexec/process-manager/helper ]] || fail "helper is not executable"
+
+helper_meta="$(stat -c '%a %U:%G' /usr/libexec/process-manager/helper)"
+[[ "$helper_meta" == "755 root:root" ]] || fail "helper mode/owner is '$helper_meta', want '755 root:root'"
+for pkg in process-manager process-manager-helper; do
+  [[ "$(dpkg-query -W -f '${Status}' "$pkg" 2>/dev/null)" == "install ok installed" ]] ||
+    fail "$pkg is not installed"
+done
+if dpkg-query -W -f '${Conffiles}\n' process-manager-helper 2>/dev/null | grep -Fq '/etc/sudoers.d/process-manager'; then
+  :
+else
+  fail "process-manager-helper does not record /etc/sudoers.d/process-manager as a conffile"
+fi
+
+# 2. Sudoers conffile mode/owner and syntax validation.
+sudoers_meta="$(stat -c '%a %U:%G' /etc/sudoers.d/process-manager)"
+[[ "$sudoers_meta" == "440 root:root" ]] || fail "sudoers conffile mode/owner is '$sudoers_meta', want '440 root:root'"
+
+visudo_bin=/usr/sbin/visudo
+[[ -x "$visudo_bin" ]] || visudo_bin="$(command -v visudo || true)"
+[[ -n "$visudo_bin" && -x "$visudo_bin" ]] || fail "visudo is not installed"
+if [[ "$(id -u)" -eq 0 ]]; then
+  "$visudo_bin" -cf /etc/sudoers.d/process-manager >/dev/null
+elif command -v sudo >/dev/null 2>&1 && sudo -n "$visudo_bin" -cf /etc/sudoers.d/process-manager >/dev/null 2>&1; then
+  :
+else
+  # An ordinary unprivileged user cannot read a 0440 root:root conffile.
+  # Validate the exact expected rule syntax and rely on package installation
+  # having validated the installed file with visudo -cf before install.
+  tmp_rule="$(mktemp)"
+  trap 'rm -f "$tmp_rule"' EXIT
+  printf '%s\n' \
+    'Defaults!/usr/libexec/process-manager/helper !use_pty' \
+    '%sudo ALL=(root) /usr/libexec/process-manager/helper ""' >"$tmp_rule"
+  "$visudo_bin" -cf "$tmp_rule" >/dev/null
+  rm -f "$tmp_rule"
+  trap - EXIT
+  echo "smoke: note: installed root-only conffile not readable without sudo; validated expected rule syntax and metadata" >&2
+fi
+
+# 3. TUI --version, --help, and a PTY launch/header/quit with basic inspection.
+version_out="$(/usr/bin/process-manager --version)"
+[[ "$version_out" == *"process-manager"* ]] || fail "process-manager --version output unexpected: $version_out"
+help_out="$(/usr/bin/process-manager --help)"
+[[ "$help_out" == *"--version"* && "$help_out" == *"--help"* ]] || fail "process-manager --help output unexpected"
+
+python3 - /usr/bin/process-manager <<'PY'
+import fcntl
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+binary = sys.argv[1]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+env = os.environ.copy()
+env.update({
+    "TERM": "xterm-256color",
+    "NO_COLOR": "1",
+    "TCELL_NEGOTIATE": "disable",
+})
+proc = subprocess.Popen(
+    [binary],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    close_fds=True,
+    start_new_session=True,
+)
+os.close(slave)
+raw = b""
+deadline = time.time() + 12.0
+quit_sent = False
+try:
+    while time.time() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try:
+                chunk = os.read(master, 8192)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                break
+            raw += chunk
+        text = raw.decode("utf-8", "replace")
+        clean = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|.)", "", text)
+        if not quit_sent and "Process Inspector" in clean and "PID" in clean and "COMMAND" in clean and "process-manager" in clean:
+            os.write(master, b"q")
+            quit_sent = True
+        if quit_sent and proc.poll() is not None:
+            break
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=5)
+    os.close(master)
+if not quit_sent:
+    sys.stderr.write("smoke: TUI did not render header/list before timeout\n")
+    sys.exit(1)
+if proc.returncode != 0:
+    sys.stderr.write(f"smoke: TUI exited with status {proc.returncode}\n")
+    sys.exit(1)
+PY
+
+# 4. Helper --version works unprivileged, serving mode refuses non-root.
+helper_version="$(/usr/libexec/process-manager/helper --version)"
+[[ "$helper_version" == *"process-manager-helper"* ]] || fail "helper --version output unexpected: $helper_version"
+
+tmp_err="$(mktemp)"
+trap 'rm -f "$tmp_err"' EXIT
+if [[ "$(id -u)" -ne 0 ]]; then
+  if /usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_err"; then
+    fail "unprivileged helper serving mode unexpectedly succeeded"
+  fi
+  grep -Fq "requires root" "$tmp_err" || fail "unprivileged helper serving mode did not report root requirement"
+else
+  if command -v runuser >/dev/null 2>&1; then
+    if runuser -u nobody -- /usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_err"; then
+      fail "non-root helper serving mode unexpectedly succeeded"
+    fi
+    grep -Fq "requires root" "$tmp_err" || fail "non-root helper serving mode did not report root requirement"
+  fi
+fi
+rm -f "$tmp_err"
+trap - EXIT
+
+echo "smoke: PASS"

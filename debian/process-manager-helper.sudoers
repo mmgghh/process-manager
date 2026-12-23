@@ -1,0 +1,2 @@
+Defaults!/usr/libexec/process-manager/helper !use_pty
+%sudo ALL=(root) /usr/libexec/process-manager/helper ""

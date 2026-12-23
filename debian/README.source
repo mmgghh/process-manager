@@ -1,0 +1,20 @@
+This source package uses the Debian source format `3.0 (native)` because
+process-manager is self-published rather than maintained inside the Debian
+archive. Archive sponsorship would require changing `debian/source/format` to a
+non-native format (such as `3.0 (quilt)`), adding an upstream orig tarball, and
+reworking the embedded vendored Go module tree for Debian archive policy.
+
+For self-published packaging the source tree contains `vendor/` (created by
+`make vendor`; it is ignored in normal Git checkouts) so the binary packages
+can be built fully offline with `GOTOOLCHAIN=local`, `GOFLAGS=-mod=vendor`,
+`GOPROXY=off`, and `CGO_ENABLED=0`. Go 1.26 or newer is required; stock Debian
+13 main's golang-go 1.24 cannot build tcell v3.6.0, so local builds may use
+`dpkg-buildpackage -d` after `debian/rules` verifies the actual Go version.
+`scripts/build-deb.sh` locates a Go 1.26+ toolchain, vendors the module tree,
+and builds the `.deb` pair offline.
+
+The helper package installs a conffile at `/etc/sudoers.d/process-manager`
+(mode 0440 root:root). Its rule is validated with `visudo -cf` before
+installation. There are no maintainer scripts, services, timers, or setuid
+bits. Removing the helper package leaves the conffile in place per Debian
+policy; purging removes it.

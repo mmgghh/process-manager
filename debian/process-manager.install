@@ -1,0 +1,7 @@
+usr/bin/process-manager usr/bin
+usr/share/man/man1/process-manager.1 usr/share/man/man1
+usr/share/doc/process-manager/README.md usr/share/doc/process-manager
+usr/share/doc/process-manager/LICENSE usr/share/doc/process-manager
+usr/share/doc/process-manager/THIRD_PARTY_NOTICES.md usr/share/doc/process-manager
+usr/share/doc/process-manager/security-model.md usr/share/doc/process-manager
+usr/share/doc/process-manager/0001-capture-backend.md usr/share/doc/process-manager

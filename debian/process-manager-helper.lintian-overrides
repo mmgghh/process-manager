@@ -1,0 +1,1 @@
+process-manager-helper: statically-linked-binary [usr/libexec/process-manager/helper]

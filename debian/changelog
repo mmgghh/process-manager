@@ -1,0 +1,9 @@
+process-manager (1.0.0~rc1) unstable; urgency=medium
+
+  * Initial Debian packaging for process-manager 1.0.0~rc1.
+  * Ship the unprivileged process-manager TUI with README, man page,
+    security model, copyright, and third-party notices.
+  * Ship the separately installable process-manager-helper with the exact
+    no-argument sudoers conffile, man page, and documentation.
+
+ -- Mohammad <mmgghh@users.noreply.github.com>  Wed, 23 Dec 2026 00:00:00 +0000

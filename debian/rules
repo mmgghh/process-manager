@@ -1,0 +1,90 @@
+#!/usr/bin/make -f
+# Offline, reproducible packaging rules for process-manager.
+#
+# The package is built from the vendored Go module tree (vendor/ is present in
+# the packaging source tree, but ignored in normal checkouts). The build is
+# static (CGO_ENABLED=0), uses the local toolchain only (GOTOOLCHAIN=local),
+# and has no network access (GOPROXY=off, GOFLAGS=-mod=vendor).
+
+export CGO_ENABLED := 0
+export GOFLAGS := -mod=vendor
+export GOTOOLCHAIN := local
+export GOPROXY := off
+
+VERSION := $(shell dpkg-parsechangelog -S Version)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+MODULE := github.com/mmgghh/process-manager
+GO ?= go
+LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT)
+DOCDIR := debian/tmp/usr/share/doc
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	@:
+
+override_dh_auto_clean:
+	rm -rf debian/build
+
+override_dh_auto_build:
+	@set -eu; \
+	go_ver="$$(GOTOOLCHAIN=local $(GO) env GOVERSION 2>/dev/null || true)"; \
+	if [ -z "$$go_ver" ]; then \
+		echo "debian/rules: unable to determine Go version from $(GO)" >&2; \
+		exit 1; \
+	fi; \
+	num="$${go_ver#go}"; \
+	major="$${num%%.*}"; \
+	rest="$${num#*.}"; \
+	minor="$${rest%%.*}"; \
+	minor="$${minor%%[!0-9]*}"; \
+	case "$$major" in ''|*[!0-9]*) echo "debian/rules: cannot parse Go version $$go_ver" >&2; exit 1 ;; esac; \
+	case "$$minor" in ''|*[!0-9]*) echo "debian/rules: cannot parse Go version $$go_ver" >&2; exit 1 ;; esac; \
+	if [ "$$major" -lt 1 ] || { [ "$$major" -eq 1 ] && [ "$$minor" -lt 26 ]; }; then \
+		echo "debian/rules: Go >= 1.26 is required (found $$go_ver); use a Go 1.26+ toolchain or trixie-backports" >&2; \
+		exit 1; \
+	fi; \
+	echo "debian/rules: building with $$go_ver (go binary: $(GO))"
+	@test -f vendor/modules.txt || { \
+		echo "debian/rules: vendor/ is missing; run 'make vendor' before packaging" >&2; \
+		exit 1; \
+	}
+	@if [ -x /usr/sbin/visudo ]; then \
+		/usr/sbin/visudo -cf debian/process-manager-helper.sudoers; \
+	else \
+		visudo -cf debian/process-manager-helper.sudoers; \
+	fi
+	@mkdir -p debian/build
+	CGO_ENABLED=0 GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off \
+		$(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" \
+		-o debian/build/process-manager ./cmd/process-manager
+	CGO_ENABLED=0 GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off \
+		$(GO) build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" \
+		-o debian/build/process-manager-helper ./cmd/process-manager-helper
+
+override_dh_auto_test:
+	@:
+
+override_dh_auto_install:
+	@if [ -x /usr/sbin/visudo ]; then \
+		/usr/sbin/visudo -cf debian/process-manager-helper.sudoers; \
+	else \
+		visudo -cf debian/process-manager-helper.sudoers; \
+	fi
+	install -D -m 0755 debian/build/process-manager debian/tmp/usr/bin/process-manager
+	install -D -m 0755 debian/build/process-manager-helper debian/tmp/usr/libexec/process-manager/helper
+	install -D -m 0440 debian/process-manager-helper.sudoers debian/tmp/etc/sudoers.d/process-manager
+	install -D -m 0644 packaging/process-manager.1 debian/tmp/usr/share/man/man1/process-manager.1
+	install -D -m 0644 packaging/process-manager-helper.8 debian/tmp/usr/share/man/man8/process-manager-helper.8
+	for pkg in process-manager process-manager-helper; do \
+		install -d -m 0755 "$(DOCDIR)/$$pkg"; \
+	done
+	install -m 0644 README.md LICENSE THIRD_PARTY_NOTICES.md docs/security-model.md docs/adr/0001-capture-backend.md $(DOCDIR)/process-manager/
+	install -m 0644 README.md LICENSE THIRD_PARTY_NOTICES.md docs/security-model.md docs/adr/0001-capture-backend.md $(DOCDIR)/process-manager-helper/
+
+override_dh_fixperms:
+	dh_fixperms
+	chmod 0440 debian/process-manager-helper/etc/sudoers.d/process-manager
+	@suid="$$(find debian/process-manager debian/process-manager-helper -perm /6000 -type f -print -quit)"; \
+	if [ -n "$$suid" ]; then echo "debian/rules: setuid/setgid file found: $$suid" >&2; exit 1; fi

@@ -1,0 +1,8 @@
+usr/libexec/process-manager/helper usr/libexec/process-manager
+etc/sudoers.d/process-manager etc/sudoers.d
+usr/share/man/man8/process-manager-helper.8 usr/share/man/man8
+usr/share/doc/process-manager-helper/README.md usr/share/doc/process-manager-helper
+usr/share/doc/process-manager-helper/LICENSE usr/share/doc/process-manager-helper
+usr/share/doc/process-manager-helper/THIRD_PARTY_NOTICES.md usr/share/doc/process-manager-helper
+usr/share/doc/process-manager-helper/security-model.md usr/share/doc/process-manager-helper
+usr/share/doc/process-manager-helper/0001-capture-backend.md usr/share/doc/process-manager-helper

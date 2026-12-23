@@ -6,7 +6,7 @@ BINARY := dist/process-manager
 HELPER_BINARY := dist/process-manager-helper
 LDFLAGS := -s -w -X $(MODULE)/internal/buildinfo.Version=$(VERSION) -X $(MODULE)/internal/buildinfo.Commit=$(COMMIT)
 
-.PHONY: build test race lint vendor package clean docs licenses notices
+.PHONY: build test race lint vendor package package-user clean docs licenses notices
 
 build:
 	@mkdir -p dist
@@ -37,6 +37,9 @@ notices:
 
 package: build
 	@echo "release packaging is implemented in a later phase"
+
+package-user:
+	VERSION="$(VERSION)" SOURCE_DATE_EPOCH="$(SOURCE_DATE_EPOCH)" bash scripts/package-user.sh
 
 clean:
 	rm -rf dist

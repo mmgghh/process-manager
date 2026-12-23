@@ -97,12 +97,13 @@ monochrome theme.
 
 ## Quick start
 
-The packaging scripts and artifacts (`scripts/build-deb.sh` and the `.deb` pair
-from Phase 6 Task 18; `make package-user`, `scripts/package-user.sh`,
-`scripts/install-user.sh`, and `scripts/uninstall-user.sh` from Phase 6
-Task 19) are delivered by those tasks. The command contracts below are the
-names/paths those tasks implement; until the artifacts exist in your checkout,
-build from source with `make build`.
+The packaging scripts and artifacts are included in this checkout:
+`scripts/build-deb.sh` builds the `.deb` pair,
+`scripts/check-offline-build.sh` verifies the offline vendored build, and
+`make package-user` / `scripts/package-user.sh`, `scripts/install-user.sh`,
+and `scripts/uninstall-user.sh` build and manage the per-user tarball. The
+command contracts below match those scripts; you can also build from source
+with `make build`.
 
 ### Build and run from source
 
@@ -118,7 +119,7 @@ on stdin and stdout; `--version` and `--help` work anywhere. Run
 `./dist/process-manager-helper --version` to check the helper binary without
 root.
 
-### Per-user install and uninstall (planned Task 19 contract)
+### Per-user install and uninstall
 
 `make package-user` builds `dist/process-manager_<version>_linux_<arch>.tar.gz`
 with `bin/process-manager`, docs, the man page, install/uninstall scripts, and
@@ -142,11 +143,12 @@ sha256sum -c SHA256SUMS
 `./install-user.sh` with no arguments uses `${PREFIX:-$HOME/.local}`. `--force`
 is available for explicit overwrite; `PREFIX` may be set instead of `--prefix`.
 Basic inspection works immediately after install without helper, sudo, or
-Docker. The scripts are implemented by `scripts/package-user.sh`,
-`scripts/install-user.sh`, `scripts/uninstall-user.sh`, and
-`scripts/tests/user-install_test.sh` in Task 19.
+Docker. The tarball is built by `scripts/package-user.sh`; its
+`install-user.sh`/`uninstall-user.sh` and `scripts/tests/user-install_test.sh`
+are maintained in `scripts/`. The tarball includes normalized timestamps
+(`SOURCE_DATE_EPOCH`), `SHA256SUMS`, and checksum verification instructions.
 
-### Debian package install, remove, and purge (planned Task 18 contract)
+### Debian package install, remove, and purge
 
 `scripts/build-deb.sh` builds the `.deb` pair `process-manager_<version>_<arch>.deb`
 and `process-manager-helper_<version>_<arch>.deb` from a vendored tree with
@@ -169,6 +171,13 @@ sudo apt remove process-manager-helper
 sudo apt purge process-manager-helper
 ```
 
+The self-published source package uses Debian source format `3.0 (native)`
+with the vendored Go module tree included in the packaging source; archive
+sponsorship would require a non-native format with an upstream orig tarball.
+Stock Debian 13 main's Go 1.24 cannot build tcell v3.6.0, so packaging needs
+Go 1.26+ (for example `trixie-backports` or the official toolchain);
+`scripts/build-deb.sh` locates and verifies Go >= 1.26 and builds offline with
+`GOFLAGS=-mod=vendor GOTOOLCHAIN=local GOPROXY=off CGO_ENABLED=0`.
 Installing the helper package is the administrator's opt-in; the main package
 never pulls it in automatically. `apt remove process-manager-helper` removes
 the binary and leaves `/etc/sudoers.d/process-manager` as a conffile (inert
@@ -660,9 +669,10 @@ Live Docker, real-helper, live-capture, and stress checks are explicit opt-ins
 and required release gates fail on missing or mismatched environments rather
 than skipping. `PM_TEST_DOCKER_MODE`, `PM_TEST_DOCKER_HOST`, `PM_TEST_HELPER`,
 `PM_TEST_CAPTURE`, and `PM_TEST_STRESS` are the acceptance gate variables.
-Packaging tests (`scripts/tests/deb-smoke.sh`, `scripts/tests/user-install_test.sh`)
-arrive with Tasks 18–19. The default `go test ./...` never requires sudo,
-Docker mutations, or root setup.
+Packaging tests are `scripts/tests/deb-smoke.sh` and
+`scripts/tests/user-install_test.sh` (plus `debian/tests/smoke` and
+`bash scripts/check-offline-build.sh`). The default `go test ./...` never
+requires sudo, Docker mutations, or root setup.
 
 ## Contributing and maintenance
 

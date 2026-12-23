@@ -1,0 +1,40 @@
+Source: process-manager
+Section: utils
+Priority: optional
+Maintainer: Mohammad <mmgghh@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), golang-go (>= 2:1.26~), sudo
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/mmgghh/process-manager
+Vcs-Git: https://github.com/mmgghh/process-manager.git
+Vcs-Browser: https://github.com/mmgghh/process-manager
+
+Package: process-manager
+Architecture: linux-any
+Depends: ${misc:Depends}
+Recommends: process-manager-helper
+Description: read-only terminal inspector for processes, sockets, and Docker
+ process-manager is a keyboard-driven terminal inspector for local processes,
+ TCP/UDP sockets, Docker port mappings, and proxy indicators on one Debian 13
+ host. It reads procfs, NETLINK_SOCK_DIAG, systemd D-Bus, and local Docker Unix
+ sockets directly, is strictly read-only, and needs no daemon, Go runtime, or
+ root privileges for basic browsing.
+ .
+ Optional restricted details and metadata-only capture use the separately
+ packaged process-manager-helper package installed by an administrator.
+
+Package: process-manager-helper
+Architecture: linux-any
+Depends: sudo, ${misc:Depends}
+Recommends: bpftrace (>= 0.23.2~), process-manager
+Suggests: docker.io, systemd
+Description: root-only stdio helper for process-manager
+ process-manager-helper provides the optional root-only stdio helper for
+ process-manager at /usr/libexec/process-manager/helper. It is not setuid, runs
+ no daemon, opens no listening socket, and owns one immutable typed scope per
+ session for administrator-approved restricted reads and bounded metadata-only
+ capture. Installing this package is the administrator's opt-in and installs a
+ validated sudoers conffile at /etc/sudoers.d/process-manager.
+ .
+ Capture additionally needs bpftrace (>= 0.23.2~); Docker metadata requires
+ docker.io and systemd is optional for unit membership.
