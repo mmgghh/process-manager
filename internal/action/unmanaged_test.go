@@ -498,19 +498,28 @@ func TestUnmanagedDoesNotLaunchWhileOriginalPresent(t *testing.T) {
 
 func TestUnmanagedDoesNotLaunchWhenObservationIncomplete(t *testing.T) {
 	cases := []struct {
-		name   string
-		pres   model.ProcessPresence
-		wantSt model.DataState
+		name       string
+		pres       model.ProcessPresence
+		wantSt     model.DataState
+		wantReason string
 	}{
 		{
-			name:   "permission denied",
-			pres:   model.ProcessPresence{State: model.Denied, Reason: "permission denied", ObservedAt: fixedNow},
-			wantSt: model.Denied,
+			name:       "permission denied",
+			pres:       model.ProcessPresence{State: model.Denied, Reason: "permission denied", ObservedAt: fixedNow},
+			wantSt:     model.Denied,
+			wantReason: "permission denied; replacement not started",
 		},
 		{
-			name:   "parse failure",
-			pres:   model.ProcessPresence{State: model.Incomplete, Reason: "invalid stat", ObservedAt: fixedNow},
-			wantSt: model.Incomplete,
+			name:       "parse failure",
+			pres:       model.ProcessPresence{State: model.Incomplete, Reason: "invalid stat", ObservedAt: fixedNow},
+			wantSt:     model.Incomplete,
+			wantReason: "invalid stat; replacement not started",
+		},
+		{
+			name:       "unknown state without reason",
+			pres:       model.ProcessPresence{State: model.Incomplete, ObservedAt: fixedNow},
+			wantSt:     model.Incomplete,
+			wantReason: "original state unknown; replacement not started",
 		},
 		{
 			name: "invalid observation shape",
@@ -520,7 +529,8 @@ func TestUnmanagedDoesNotLaunchWhenObservationIncomplete(t *testing.T) {
 				ObservedAt: fixedNow,
 				Present:    func() *model.ProcessID { id := testProcess(testPID, testStartTick); return &id }(),
 			},
-			wantSt: model.Incomplete,
+			wantSt:     model.Incomplete,
+			wantReason: "invalid observation; replacement not started",
 		},
 	}
 
@@ -556,8 +566,11 @@ func TestUnmanagedDoesNotLaunchWhenObservationIncomplete(t *testing.T) {
 			if !result.Accepted || !result.Sent || result.Started || result.Replacement != nil {
 				t.Fatalf("unexpected result fields: %+v", result)
 			}
-			if result.Reason != "original still running; replacement not started" {
-				t.Fatalf("Reason = %q, want %q", result.Reason, "original still running; replacement not started")
+			if result.Reason != tc.wantReason {
+				t.Fatalf("Reason = %q, want %q", result.Reason, tc.wantReason)
+			}
+			if strings.Contains(result.Reason, "still running") {
+				t.Fatalf("non-measured presence reported as still running: %q", result.Reason)
 			}
 			if result.State != tc.wantSt {
 				t.Fatalf("State = %v (%s), want %v", result.State, result.Reason, tc.wantSt)

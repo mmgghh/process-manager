@@ -402,7 +402,7 @@ for path in metadata_files:
         )
     if "docker_mode" in data and data["docker_mode"]:
         metadata_env.setdefault("docker_mode", str(data["docker_mode"]))
-    for flag in ("helper", "capture", "stress", "host"):
+    for flag in ("helper", "helper_actions", "actions", "capture", "stress", "host"):
         if flag in data:
             metadata_env.setdefault(f"acceptance_{flag}", str(bool(data[flag])).lower())
     for item in data.get("mode_assertions", []) or []:

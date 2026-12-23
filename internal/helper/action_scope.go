@@ -211,7 +211,7 @@ func (s *session) openContainerActionScope(ctx context.Context, requested *model
 	if err := target.Validate(); err != nil {
 		return &access.RemoteError{Code: access.CodeInvalidParams, Message: "invalid action request"}
 	}
-	if target.InitProcess == nil || target.CgroupID == 0 || target.NetNSInode == 0 {
+	if target.InitProcess == nil {
 		return &access.RemoteError{Code: access.CodeInvalidParams, Message: "invalid action request"}
 	}
 	if err := ctx.Err(); err != nil {
@@ -244,9 +244,14 @@ func (s *session) openContainerActionScope(ctx context.Context, requested *model
 	if container.DataState != model.Measured {
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: "container unavailable"}
 	}
-	if _, reason, ok := docker.ValidateActionInspect(container, target); !ok {
+	resolved, state, reason, ok := docker.ResolveActionInspect(container, target)
+	if !ok {
+		if !state.Valid() {
+			state = model.Incomplete
+		}
 		return &access.RemoteError{Code: access.CodeOutOfScope, Message: reason}
 	}
+	target = resolved
 
 	fd, err := s.deps.OpenPidFD(target.InitProcess.PID)
 	if err != nil || fd == nil {

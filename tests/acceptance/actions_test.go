@@ -432,6 +432,41 @@ func validateActionDockerGate(getenv func(string) string) (bool, string, model.D
 // Deterministic action fixtures
 // ---------------------------------------------------------------------------
 
+func TestActionUnprivilegedStandardContainerHelperPlanFixture(t *testing.T) {
+	proc := actionFixtureProcess(140, actionFixtureOperatorUID)
+	container := model.Container{
+		ID: actionFixtureContainerID, Name: "web", State: "running", DataState: model.Measured,
+		StartedAt: actionFixtureNow, HostPID: proc.ID.PID, CgroupID: 0, NetNSInode: 0,
+	}
+	initProc := proc.ID
+	target := model.ContainerTarget{
+		EngineSocket: actionFixtureSocket,
+		ContainerID:  actionFixtureContainerID,
+		StartedAt:    actionFixtureNow,
+		InitProcess:  &initProc,
+	}
+	if err := target.Validate(); err != nil {
+		t.Fatalf("partial container target invalid: %v", err)
+	}
+	systemPlan := action.BuildPlan(action.PlanInput{
+		OperatorUID: actionFixtureOperatorUID, Process: &proc, Container: &container,
+		ContainerTarget: &target, EngineSocket: actionFixtureSocket, DockerMode: model.DockerModeSystem,
+	})
+	if item := actionPlanItem(t, systemPlan, model.ActionRestartContainer); item.Elevation != model.ActionElevationHelper {
+		t.Fatalf("standard partial container elevation = %q, want helper", item.Elevation)
+	}
+	if unavailable := actionPlanUnavailable(t, systemPlan, model.ActionRestartUnmanaged); unavailable.Reason != "container main process" {
+		t.Fatalf("container main process without Process.ContainerID unmanaged unavailable = %+v", unavailable)
+	}
+	rootlessPlan := action.BuildPlan(action.PlanInput{
+		OperatorUID: actionFixtureOperatorUID, Process: &proc, Container: &container,
+		ContainerTarget: &target, EngineSocket: actionFixtureSocket, DockerMode: model.DockerModeRootless,
+	})
+	if unavailable := actionPlanUnavailable(t, rootlessPlan, model.ActionRestartContainer); unavailable.Reason != "complete container target required" {
+		t.Fatalf("rootless partial container unavailable = %+v, want complete container target required", unavailable)
+	}
+}
+
 func TestActionDefaultPlanAndConfirmationFixtures(t *testing.T) {
 	t.Run("local and helper elevation", func(t *testing.T) {
 		localProc := actionFixtureProcess(101, actionFixtureOperatorUID)
@@ -501,7 +536,11 @@ func TestActionDefaultPlanAndConfirmationFixtures(t *testing.T) {
 		proc := actionFixtureProcess(110, actionFixtureOperatorUID)
 		app := actionFixtureApp(t, nil, proc)
 		actionOpenChoose(t, app)
-		actionRune(app, '4') // allowlisted order TERM,HUP,INT,KILL
+		// Multiple actions are offered (signal + unmanaged), so digits select
+		// actions; cycle the signal to KILL (allowlisted order TERM,HUP,INT,KILL).
+		actionKey(app, tui.KeyRight)
+		actionKey(app, tui.KeyRight)
+		actionKey(app, tui.KeyRight)
 		actionKey(app, tui.KeyEnter)
 		av := app.Action()
 		if av.Phase != tui.ActionConfirm || av.Request.Process == nil || av.Request.Process.Signal != model.SignalKILL {
@@ -523,7 +562,9 @@ func TestActionDefaultPlanAndConfirmationFixtures(t *testing.T) {
 		}
 
 		actionOpenChoose(t, app)
-		actionRune(app, '4')
+		actionKey(app, tui.KeyRight)
+		actionKey(app, tui.KeyRight)
+		actionKey(app, tui.KeyRight)
 		actionKey(app, tui.KeyEnter)
 		actionKey(app, tui.KeyEnter)
 		if av = app.Action(); av.Phase != tui.ActionKillConfirm {
@@ -1125,6 +1166,27 @@ func TestActionGateScriptsFixture(t *testing.T) {
 	} {
 		if !strings.Contains(string(acceptanceScript), needle) {
 			t.Fatalf("scripts/acceptance.sh missing action gate wiring %q", needle)
+		}
+	}
+
+	helperSmokePath := filepath.Join("..", "..", "scripts", "tests", "helper-smoke.sh")
+	helperSmoke, err := os.ReadFile(helperSmokePath)
+	if err != nil {
+		t.Fatalf("read helper-smoke.sh: %v", err)
+	}
+	for _, needle := range []string{
+		"PM_HELPER_PATH",
+		"/usr/libexec/process-manager/helper",
+		"cmp -s",
+		"PROTOCOL_VERSION = 2",
+	} {
+		if !strings.Contains(string(helperSmoke), needle) {
+			t.Fatalf("helper-smoke.sh missing %q", needle)
+		}
+	}
+	for _, forbidden := range []string{`"v": 1`, `"v":1`, `result.get("version") != 1`} {
+		if strings.Contains(string(helperSmoke), forbidden) {
+			t.Fatalf("helper-smoke.sh still contains protocol v1 frame text %q", forbidden)
 		}
 	}
 
@@ -1742,6 +1804,33 @@ func startActionDockerContainer(t *testing.T, socketPath string) *actionDockerCo
 	}
 }
 
+func actionTryCgroupInodeForPID(pid int) (uint64, bool) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	if err != nil {
+		return 0, false
+	}
+	cgPath := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		parts := strings.SplitN(strings.TrimSpace(line), ":", 3)
+		if len(parts) == 3 && parts[0] == "0" && parts[1] == "" {
+			cgPath = parts[2]
+			break
+		}
+	}
+	if cgPath == "" || !strings.HasPrefix(cgPath, "/") || strings.Contains(cgPath, "..") {
+		return 0, false
+	}
+	info, err := os.Stat(filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(cgPath, "/")))
+	if err != nil {
+		return 0, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Ino == 0 {
+		return 0, false
+	}
+	return uint64(st.Ino), true
+}
+
 func actionNetNSInodeFromSandbox(socketPath, containerID string) (uint64, error) {
 	out, err := dockerCLI(socketPath, 10*time.Second, "inspect", "-f", "{{.NetworkSettings.SandboxKey}}", containerID)
 	if err != nil {
@@ -1843,6 +1932,8 @@ func TestActionLiveDockerRestart(t *testing.T) {
 		container.StartedAt.IsZero() || container.HostPID <= 0 {
 		t.Fatalf("temporary action container inspect unstable: state=%v reason=%q container=%+v", container.DataState, container.Reason, container)
 	}
+	helperGateRequested := actionGateRequested(os.Getenv, "PM_TEST_HELPER_ACTIONS")
+	allowUnresolvedIdentity := mode == model.DockerModeSystem && helperGateRequested
 	scope, _ := containerScopeForLive(ctx, client, created.id, socketPath)
 	if scope.Validate() != nil {
 		if scope.CgroupID == 0 && created.cgroupID != 0 {
@@ -1869,15 +1960,14 @@ func TestActionLiveDockerRestart(t *testing.T) {
 		}
 	}
 	if scope.CgroupID == 0 {
-		scope.CgroupID = cgroupInodeForPID(t, container.HostPID)
+		if inode, ok := actionTryCgroupInodeForPID(container.HostPID); ok {
+			scope.CgroupID = inode
+		}
 	}
 	if scope.NetNSInode == 0 {
 		if inode, err := actionNetNSInodeFromSandbox(socketPath, created.id); err == nil {
 			scope.NetNSInode = inode
 		}
-	}
-	if err := scope.Validate(); err != nil {
-		t.Fatalf("complete container action scope unavailable for mode %s: %v (set PM_TEST_HELPER_ACTIONS=1 with a working helper for standard Docker)", mode, err)
 	}
 	initProc := scope.InitProcess
 	target := model.ContainerTarget{
@@ -1889,7 +1979,11 @@ func TestActionLiveDockerRestart(t *testing.T) {
 		NetNSInode:   scope.NetNSInode,
 	}
 	if err := target.Validate(); err != nil {
-		t.Fatalf("container action target invalid: %v", err)
+		t.Fatalf("container action target invalid for mode %s: %v", mode, err)
+	}
+	if !allowUnresolvedIdentity && (target.CgroupID == 0 || target.NetNSInode == 0) {
+		t.Fatalf("complete container action target unavailable for mode %s (cgroup=%d netns=%d); set PM_TEST_HELPER_ACTIONS=1 with a working helper for standard Docker so the helper can resolve root-only identity",
+			mode, target.CgroupID, target.NetNSInode)
 	}
 	if mode == model.DockerModeSystem {
 		plan := action.BuildPlan(action.PlanInput{

@@ -2,8 +2,6 @@ package action
 
 import (
 	"context"
-	"errors"
-	"io/fs"
 	"time"
 
 	"github.com/mmgghh/process-manager/internal/docker"
@@ -192,16 +190,9 @@ func (s *Service) executeUnitRestart(ctx context.Context, target model.UnitTarge
 		return fail(model.Exited, "process exited")
 	}
 
-	current, err := s.root.ReadProcessID(target.MainProcess.PID)
-	if err != nil {
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return fail(model.Exited, "process exited")
-		case errors.Is(err, fs.ErrPermission):
-			return fail(model.Denied, "permission denied")
-		default:
-			return fail(model.Incomplete, "process identity unavailable")
-		}
+	current, state, reason := readCurrentProcessIdentity(s.root, target.MainProcess.PID)
+	if state != model.Measured {
+		return fail(state, reason)
 	}
 	if !current.Equal(target.MainProcess) {
 		return fail(model.Exited, "process identity mismatch")

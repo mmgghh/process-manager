@@ -99,10 +99,15 @@ capture target, or one-shot action.
      exact non-symlink Unix engine socket (path/device/inode/mode revalidated)
      that shares no state with the GET-only browsing client, refuses redirects
      and proxies, never reads Docker config/context files, validates fresh
-     inspect against full 64-hex ID, `StartedAt`, init process identity, cgroup
-     ID, and netns inode, and sends only fixed POST
+     inspect against full 64-hex ID, `StartedAt`, init process identity,
+     cgroup ID, and netns inode, and sends only fixed POST
      `/containers/<id>/restart?t=10` (fixed 10-second stop grace) before bounded
-     replacement observation.
+     replacement observation. Local rootless restarts require the operator to
+     pin cgroup/netns; helper action scopes may omit cgroup/netns from the
+     unprivileged request, and the root helper resolves and pins them from
+     privileged procfs/Docker state at scope open, rejects supplied nonzero
+     mismatches, fails concretely if unresolved, and revalidates before the
+     fixed POST.
    - The helper's container scope validates the engine socket by `lstat`
      (must be a Unix socket, not a symlink) and pins its device/inode/mode.
 
@@ -211,8 +216,12 @@ launch. Terminal title, notification, and clipboard channels are not used.
   revalidated before and after inspect), fresh inspect matching the pinned
   target, and only fixed POST `/containers/<id>/restart?t=10` with a fixed
   10-second stop grace; the isolated action client shares no state with the
-  GET-only browsing client. No images, networks, volumes, or other Docker
-  endpoints can be mutated.
+  GET-only browsing client. Local rootless requests pin all fields in the
+  operator session; helper action scopes may omit unreadable root-only
+  cgroup/netns fields, which the root helper resolves and pins from privileged
+  procfs/Docker state at scope open, rejecting any supplied nonzero mismatch and
+  revalidating before mutation; failure to resolve is a concrete rejection. No
+  images, networks, volumes, or other Docker endpoints can be mutated.
 - **Unmanaged restart.** Offered only for operator-owned processes that are not
   confirmed systemd service owners or container main processes, and always runs
   with local elevation under the operator account/environment, never the
@@ -359,7 +368,10 @@ launch. Terminal title, notification, and clipboard channels are not used.
   `NetNSInode` remains explicitly unavailable (`0`) and container-scope
   approval/capture is rejected as incomplete unless site permissions allow
   reading it; mappings, host/container PID translation, cgroup ID, and host
-  socket bindings remain available. Shared sockets
+  socket bindings remain available. Confirmed helper-elevated lifecycle
+  container restarts are separate from capture: the unprivileged modal may
+  offer them from ID/StartedAt/init identity, and the root helper resolves and
+  pins the root-only cgroup/netns identity at action-scope open. Shared sockets
   aggregate counters across owners; unowned sockets remain unattributed;
   short-lived flows can be missed between 1-second samples; capture is lossy
   under floods with drops labeled; some zero-copy socket paths are not

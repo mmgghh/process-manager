@@ -526,6 +526,33 @@ func TestPlanContainerRestartByDockerMode(t *testing.T) {
 			wantReason: "container start time mismatch",
 		},
 		{
+			name: "system mode allows helper-resolved cgroup and netns",
+			build: func() action.PlanInput {
+				in := plannerContainerInput(model.DockerModeSystem)
+				target := *in.ContainerTarget
+				target.CgroupID = 0
+				target.NetNSInode = 0
+				in.ContainerTarget = &target
+				in.Container.CgroupID = 0
+				in.Container.NetNSInode = 0
+				return in
+			},
+			wantItem:      true,
+			wantElevation: model.ActionElevationHelper,
+		},
+		{
+			name: "rootless mode rejects missing netns",
+			build: func() action.PlanInput {
+				in := plannerContainerInput(model.DockerModeRootless)
+				target := *in.ContainerTarget
+				target.NetNSInode = 0
+				in.ContainerTarget = &target
+				in.Container.NetNSInode = 0
+				return in
+			},
+			wantReason: "complete container target required",
+		},
+		{
 			name: "prebuilt target without container record",
 			build: func() action.PlanInput {
 				in := plannerContainerInput(model.DockerModeRootless)
@@ -600,6 +627,36 @@ func TestPlanContainerMainProcessOffersManagedNotUnmanaged(t *testing.T) {
 		t.Fatalf("items = %+v, want signal and container restart only", plan.Items)
 	}
 	assertSafeReasons(t, plan)
+}
+
+func TestPlanContainerMainProcessWithoutProcessContainerID(t *testing.T) {
+	in := plannerContainerInput(model.DockerModeRootless)
+	process := plannerProcess(plannerUID)
+	if process.ContainerID != "" {
+		t.Fatal("fixture process unexpectedly has ContainerID")
+	}
+	process.ID = testProcess(testPID, testStartTick)
+	in.Process = process
+	plan := action.BuildPlan(in)
+	if item, ok := findPlanItem(plan, model.ActionRestartUnmanaged); ok {
+		t.Fatalf("container main process without Process.ContainerID offered unmanaged restart: %+v", item)
+	}
+	unavailable, ok := findUnavailable(plan, model.ActionRestartUnmanaged)
+	if !ok || unavailable.Reason != "container main process" {
+		t.Fatalf("unmanaged unavailable = %+v, present=%v; want container main process", unavailable, ok)
+	}
+	unmanaged := plannerProcess(plannerUID)
+	unmanaged.ID = testProcess(testPID+1, testStartTick+1)
+	unmanagedPlan := action.BuildPlan(action.PlanInput{
+		OperatorUID: plannerUID,
+		Process:     unmanaged,
+		Container: &model.Container{
+			ID: testContainerID, HostPID: testPID, DataState: model.Measured,
+		},
+	})
+	if item, ok := findPlanItem(unmanagedPlan, model.ActionRestartUnmanaged); !ok || item.Elevation != model.ActionElevationLocal {
+		t.Fatalf("non-main process unmanaged restart = %+v, present=%v; want local offer", item, ok)
+	}
 }
 
 func TestPlanUnmanagedRestartNonContainerLocal(t *testing.T) {

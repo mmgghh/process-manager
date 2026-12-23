@@ -21,8 +21,12 @@ import (
 
 const (
 	dockerRestartStopGraceSeconds = 10
-	defaultActionPollInterval     = 50 * time.Millisecond
-	defaultActionObserveTimeout   = 2 * time.Second
+	// dockerRestartCallTimeout bounds the fixed restart POST separately from
+	// the 2-second GET budget: the engine may block for the full 10-second
+	// stop grace before returning, so the POST needs that grace plus margin.
+	dockerRestartCallTimeout    = 20 * time.Second
+	defaultActionPollInterval   = 50 * time.Millisecond
+	defaultActionObserveTimeout = 2 * time.Second
 )
 
 // RestartObservation is the typed result of one isolated Docker container
@@ -50,6 +54,8 @@ type actionRestarterOptions struct {
 	ObserveTimeout   time.Duration
 	CallTimeout      time.Duration
 	MaxResponseBytes int64
+	ProcRoot         string
+	CgroupRoot       string
 }
 
 type actionRestarter struct {
@@ -60,6 +66,8 @@ type actionRestarter struct {
 	observeTimeout   time.Duration
 	callTimeout      time.Duration
 	maxResponseBytes int64
+	procRoot         string
+	cgroupRoot       string
 }
 
 // NewActionRestarter returns an isolated Docker action client fixed to one
@@ -84,15 +92,25 @@ func newActionRestarterWithOptions(engine model.DockerEngine, opts actionRestart
 	if opts.MaxResponseBytes <= 0 {
 		opts.MaxResponseBytes = MaxResponseBytes
 	}
-	dialer := &net.Dialer{Timeout: opts.CallTimeout}
+	if opts.ProcRoot == "" {
+		opts.ProcRoot = "/proc"
+	}
+	if opts.CgroupRoot == "" {
+		opts.CgroupRoot = "/sys/fs/cgroup"
+	}
+	// GET calls remain bounded by their per-call context; the dialer and
+	// header timeouts cover the longer fixed restart POST.
+	dialer := &net.Dialer{Timeout: dockerRestartCallTimeout}
 	tr := &http.Transport{
 		Proxy: nil, // Never consult environment proxy variables.
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "unix", engine.SocketPath)
 		},
-		DisableCompression:    true,
-		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: opts.CallTimeout,
+		DisableCompression: true,
+		DisableKeepAlives:  true,
+		// GET calls are bounded by their per-call context; the header
+		// timeout covers the longer fixed restart POST too.
+		ResponseHeaderTimeout: dockerRestartCallTimeout,
 	}
 	httpClient := &http.Client{
 		Transport: tr,
@@ -108,6 +126,8 @@ func newActionRestarterWithOptions(engine model.DockerEngine, opts actionRestart
 		observeTimeout:   opts.ObserveTimeout,
 		callTimeout:      opts.CallTimeout,
 		maxResponseBytes: opts.MaxResponseBytes,
+		procRoot:         opts.ProcRoot,
+		cgroupRoot:       opts.CgroupRoot,
 	}
 }
 
@@ -297,6 +317,27 @@ func ValidateActionInspect(container model.Container, target model.ContainerTarg
 	return model.Measured, "", true
 }
 
+// ResolveActionInspect validates a measured container inspect against a
+// pinned target that may omit root-only cgroup and network namespace inodes.
+// Missing target fields are filled from the measured inspect, while any
+// provided nonzero field must match; missing inspect fields fail concretely.
+// It returns the resolved target with both fields pinned nonzero.
+func ResolveActionInspect(container model.Container, target model.ContainerTarget) (model.ContainerTarget, model.DataState, string, bool) {
+	resolved := target
+	if container.DataState == model.Measured {
+		if resolved.CgroupID == 0 {
+			resolved.CgroupID = container.CgroupID
+		}
+		if resolved.NetNSInode == 0 {
+			resolved.NetNSInode = container.NetNSInode
+		}
+	}
+	if state, reason, ok := ValidateActionInspect(container, resolved); !ok {
+		return target, state, reason, false
+	}
+	return resolved, model.Measured, "", true
+}
+
 func (r *actionRestarter) negotiate(ctx context.Context) (string, *Error) {
 	data, err := r.getBytes(ctx, "/version")
 	if err != nil {
@@ -336,6 +377,7 @@ func (r *actionRestarter) inspect(ctx context.Context, id, apiVersion string) (m
 	if perr != nil {
 		return model.Container{}, perr
 	}
+	enrichContainerFromProc(&container, r.procRoot, r.cgroupRoot)
 	return container, nil
 }
 
@@ -371,7 +413,7 @@ func (r *actionRestarter) postRestart(ctx context.Context, apiVersion, id string
 	if ctx.Err() != nil {
 		return false, &Error{State: model.Incomplete, Reason: "cancelled"}
 	}
-	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, dockerRestartCallTimeout)
 	defer cancel()
 	path := "/v" + apiVersion + "/containers/" + id + "/restart?t=" + strconv.Itoa(dockerRestartStopGraceSeconds)
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, "http://docker"+path, nil)

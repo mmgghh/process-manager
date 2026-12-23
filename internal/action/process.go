@@ -208,17 +208,34 @@ func RejectedResult(kind model.ActionKind, state model.DataState, reason string,
 	}
 }
 
-func verifyOwnedPinnedProcess(root procfs.Root, original model.ProcessID, expectedUID uint32, readUID func(procfs.Root, int) (uint32, model.DataState, string)) (model.DataState, string) {
-	current, err := root.ReadProcessID(original.PID)
+// readCurrentProcessIdentity reads boot ID and start ticks separately so a
+// missing or unreadable boot ID is never misreported as an exited process.
+func readCurrentProcessIdentity(root procfs.Root, pid int) (model.ProcessID, model.DataState, string) {
+	bootID, err := root.ReadBootID()
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return model.ProcessID{}, model.Denied, "boot id permission denied"
+		}
+		return model.ProcessID{}, model.Incomplete, "boot id unavailable"
+	}
+	startTicks, err := root.ReadStartTicks(pid)
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return model.Exited, "process exited"
+			return model.ProcessID{}, model.Exited, "process exited"
 		case errors.Is(err, fs.ErrPermission):
-			return model.Denied, "permission denied"
+			return model.ProcessID{}, model.Denied, "permission denied"
 		default:
-			return model.Incomplete, "process identity unavailable"
+			return model.ProcessID{}, model.Incomplete, "process identity unavailable"
 		}
+	}
+	return model.ProcessID{BootID: bootID, PID: pid, StartTicks: startTicks}, model.Measured, ""
+}
+
+func verifyOwnedPinnedProcess(root procfs.Root, original model.ProcessID, expectedUID uint32, readUID func(procfs.Root, int) (uint32, model.DataState, string)) (model.DataState, string) {
+	current, state, reason := readCurrentProcessIdentity(root, original.PID)
+	if state != model.Measured {
+		return state, reason
 	}
 	if !current.Equal(original) {
 		return model.Exited, "process identity mismatch"

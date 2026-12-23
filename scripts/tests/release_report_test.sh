@@ -349,6 +349,19 @@ expect_failure "missing stream file still writes report" bash scripts/release-re
 [[ -f "$tmp_dir/report-missing-stream/release-report.md" && -f "$tmp_dir/report-missing-stream/release-report.json" ]] ||
   fail "missing stream did not write report artifacts"
 assert_json "$tmp_dir/report-missing-stream/release-report.json" 'any("test stream missing" in p for p in data["problems"])'
+# Acceptance metadata gate flags (actions/helper_actions) are recorded.
+action_meta="$tmp_dir/action-metadata.json"
+cat >"$action_meta" <<'EOF'
+{"schema_version":1,"mode":"live","helper":false,"helper_actions":true,"actions":true,"capture":false,"stress":false,"host":false,"requested":["actions-local","helper-actions"]}
+EOF
+expect_success "action gate metadata flags" bash scripts/release-report.sh \
+  --out-dir "$tmp_dir/report-action-meta" \
+  --metadata "$action_meta"
+assert_json "$tmp_dir/report-action-meta/release-report.json" 'data["environment"]["acceptance_actions"] == "true"'
+assert_json "$tmp_dir/report-action-meta/release-report.json" 'data["environment"]["acceptance_helper_actions"] == "true"'
+assert_json "$tmp_dir/report-action-meta/release-report.json" 'data["environment"]["acceptance_helper"] == "false"'
+assert_json "$tmp_dir/report-action-meta/release-report.json" 'data["environment"]["acceptance_capture"] == "false"'
+assert_contains "$tmp_dir/report-action-meta/release-report.md" "acceptance_action"
 pass "metadata profiles, missing required command, missing stream/report discipline"
 
 # ---------------------------------------------------------------------------

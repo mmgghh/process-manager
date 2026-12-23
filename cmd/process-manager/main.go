@@ -25,8 +25,9 @@ import (
 
 const usage = `Usage: process-manager [--version] [--help]
 
-A read-only terminal inspector for local processes, sockets, Docker port
-mappings, and proxy indicators on one Debian 13 host.
+A terminal inspector with explicitly confirmed one-shot lifecycle actions for
+local processes, sockets, Docker port mappings, and proxy indicators on one
+Debian 13 host. Inspection and collection remain read-only by default.
 `
 
 func main() {

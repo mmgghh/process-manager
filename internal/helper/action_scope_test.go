@@ -1109,8 +1109,6 @@ func TestHelperContainerActionRequiresExactSocketAndFullID(t *testing.T) {
 			}},
 			{"relative socket", func(target *model.ContainerTarget) { target.EngineSocket = "run/docker.sock" }},
 			{"nil init process", func(target *model.ContainerTarget) { target.InitProcess = nil }},
-			{"zero cgroup", func(target *model.ContainerTarget) { target.CgroupID = 0 }},
-			{"zero netns", func(target *model.ContainerTarget) { target.NetNSInode = 0 }},
 			{"missing start time", func(target *model.ContainerTarget) { target.StartedAt = time.Time{} }},
 		}
 		for _, tc := range cases {
@@ -1235,6 +1233,176 @@ func TestHelperContainerActionRequiresExactSocketAndFullID(t *testing.T) {
 					t.Fatalf("%s mismatch did not close Docker client", tc.name)
 				}
 			})
+		}
+	})
+}
+
+func TestHelperContainerActionResolvesUnprivilegedIdentity(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("helper resolves zero cgroup and netns", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		resolvedCG, resolvedNS := target.CgroupID, target.NetNSInode
+		target.CgroupID, target.NetNSInode = 0, 0
+		container := t7MatchingContainer(target)
+		container.CgroupID, container.NetNSInode = resolvedCG, resolvedNS
+		client := &fakeDockerClient{container: container}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		if rerr != nil {
+			t.Fatalf("OpenScope(partial target): %v", rerr)
+		}
+		defer sess.Close()
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.Kind != model.ActionRestartContainer || result.State != model.Incomplete ||
+			!result.Accepted || !result.Started || result.Reason != "replacement identity unavailable" {
+			t.Fatalf("result = %+v, want accepted incomplete restart with identity unavailable", result)
+		}
+		calls, targets := restarter.snapshot()
+		if calls != 1 || len(targets) != 1 {
+			t.Fatalf("restarter calls/targets = %d/%d, want 1/1", calls, len(targets))
+		}
+		want := target
+		want.CgroupID, want.NetNSInode = resolvedCG, resolvedNS
+		if targets[0] != want {
+			t.Fatalf("restarter target = %+v, want resolved %+v", targets[0], want)
+		}
+		if !client.isClosed() {
+			t.Fatal("container action execute did not close Docker client")
+		}
+	})
+
+	t.Run("mismatched provided cgroup rejected", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		resolvedCG, resolvedNS := target.CgroupID, target.NetNSInode
+		target.CgroupID = resolvedCG + 1
+		target.NetNSInode = 0
+		container := t7MatchingContainer(target)
+		container.CgroupID, container.NetNSInode = resolvedCG, resolvedNS
+		client := &fakeDockerClient{container: container}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarterFactoryCalls := 0
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+			restarterFactoryCalls++
+			return &fakeContainerActionRestarter{}
+		}
+		_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		if rerr == nil || rerr.Code != access.CodeOutOfScope || rerr.Message != "container cgroup mismatch" {
+			t.Fatalf("OpenScope(mismatch) error = %v, want out_of_scope container cgroup mismatch", rerr)
+		}
+		if opened := t7PidFDCount(h); opened != 0 {
+			t.Fatalf("mismatch pinned %d pidfds, want 0", opened)
+		}
+		if restarterFactoryCalls != 0 {
+			t.Fatalf("mismatch created restarter %d times, want 0", restarterFactoryCalls)
+		}
+		if !client.isClosed() {
+			t.Fatal("mismatch did not close Docker client")
+		}
+	})
+
+	t.Run("missing privileged identity fails concretely", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			mutate     func(*model.Container)
+			wantReason string
+		}{
+			{"cgroup", func(c *model.Container) { c.CgroupID = 0 }, "container cgroup unavailable"},
+			{"netns", func(c *model.Container) { c.NetNSInode = 0 }, "container network namespace unavailable"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t)
+				target, cleanup := t7ContainerTarget(t, h)
+				defer cleanup()
+				resolvedCG, resolvedNS := target.CgroupID, target.NetNSInode
+				target.CgroupID, target.NetNSInode = 0, 0
+				container := t7MatchingContainer(target)
+				container.CgroupID, container.NetNSInode = resolvedCG, resolvedNS
+				tc.mutate(&container)
+				client := &fakeDockerClient{container: container}
+				h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+				restarterFactoryCalls := 0
+				deps := t4ActionDeps(h)
+				deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+					restarterFactoryCalls++
+					return &fakeContainerActionRestarter{}
+				}
+				_, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+				if rerr == nil || rerr.Code != access.CodeOutOfScope || rerr.Message != tc.wantReason {
+					t.Fatalf("OpenScope(missing %s) error = %v, want out_of_scope %s", tc.name, rerr, tc.wantReason)
+				}
+				if opened := t7PidFDCount(h); opened != 0 {
+					t.Fatalf("missing %s pinned %d pidfds, want 0", tc.name, opened)
+				}
+				if restarterFactoryCalls != 0 {
+					t.Fatalf("missing %s created restarter %d times, want 0", tc.name, restarterFactoryCalls)
+				}
+				if !client.isClosed() {
+					t.Fatalf("missing %s did not close Docker client", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("execute revalidation catches identity drift", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		resolvedCG, resolvedNS := target.CgroupID, target.NetNSInode
+		target.CgroupID, target.NetNSInode = 0, 0
+		container := t7MatchingContainer(target)
+		container.CgroupID, container.NetNSInode = resolvedCG, resolvedNS
+		client := &fakeDockerClient{container: container}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarterFactoryCalls := 0
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter {
+			restarterFactoryCalls++
+			return &fakeContainerActionRestarter{}
+		}
+		sess, rerr := OpenScope(ctx, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		if rerr != nil {
+			t.Fatalf("OpenScope(partial target): %v", rerr)
+		}
+		defer sess.Close()
+		client.set(func(c *model.Container) { c.CgroupID++ })
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute: %v", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if result.State != model.Denied || result.Accepted || result.Reason != "container cgroup mismatch" {
+			t.Fatalf("result = %+v, want denied cgroup mismatch", result)
+		}
+		if restarterFactoryCalls != 0 {
+			t.Fatalf("drifted identity created restarter %d times, want 0", restarterFactoryCalls)
+		}
+		if !client.isClosed() {
+			t.Fatal("drifted identity did not close Docker client")
 		}
 	})
 }

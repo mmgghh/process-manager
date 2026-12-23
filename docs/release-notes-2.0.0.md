@@ -52,14 +52,19 @@ No release artifacts, tag, or publication have been produced yet.
   Slices, scopes, non-owner members, and cgroup-fallback membership are not
   offered.
 - **Isolated Docker container restart:** requires full 64-hex container ID,
-  `StartedAt`, init process identity, cgroup ID, and network namespace inode
-  over an exact non-symlink Unix engine socket (path/device/inode/mode
-  revalidated). The isolated action client shares no state with the GET-only
-  browsing client, refuses redirects and proxies, never reads Docker
-  config/context files, validates fresh inspect, sends only fixed
-  `POST /containers/<id>/restart?t=10` (fixed 10-second stop grace), and polls
-  bounded fresh inspect for a replacement. Rootless restarts locally;
-  standard/system requires helper elevation. Warnings state that container
+  `StartedAt`, and init process identity over an exact non-symlink Unix engine
+  socket (path/device/inode/mode revalidated), plus cgroup ID and network
+  namespace inode. Local rootless restarts pin all fields in the operator
+  session; standard/system helper restarts resolve unreadable root-only
+  cgroup/netns fields from privileged procfs/Docker state at action-scope open,
+  reject supplied mismatches, and revalidate before mutation. The isolated
+  action client shares no state with the GET-only browsing client, refuses
+  redirects and proxies, never reads Docker config/context files, validates
+  fresh inspect, sends only fixed
+  `POST /containers/<id>/restart?t=10` (fixed 10-second stop grace) with a
+  restart timeout covering that grace plus margin, and polls bounded fresh
+  inspect for a replacement. Rootless restarts locally; standard/system
+  requires helper elevation. Warnings state that container
   restart stops all processes in the container and that affecting a container
   main process affects its container/PID namespace.
 - **Shell-free unmanaged restart:** offered only for an operator-owned process
@@ -137,8 +142,10 @@ records them:
 - `PM_TEST_ACTIONS=1` (ordinary-user live process stop and unmanaged restart).
 - Docker container restart under `PM_TEST_DOCKER_MODE` and
   `PM_TEST_DOCKER_HOST` (live Docker mutation; rootless/standard modes).
-- `PM_TEST_HELPER=1` with `scripts/tests/helper-smoke.sh` (real helper over
-  sudo).
+- `PM_TEST_HELPER=1` with `PM_HELPER_PATH` (verified byte-for-byte against
+  the installed `/usr/libexec/process-manager/helper`) and
+  `scripts/tests/helper-smoke.sh` (real helper over protocol v2 through the
+  installed sudoers-authorized path).
 - `PM_TEST_CAPTURE=1` (live `bpftrace` capture through the helper).
 - `PM_TEST_STRESS=1` and `PM_TEST_HOST=1`.
 - Live helper-smoke/helper-actions-smoke privileged execution, Debian package

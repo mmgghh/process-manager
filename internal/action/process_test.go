@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,6 +214,34 @@ func TestLocalSignalMapsAllowlistedSignals(t *testing.T) {
 				t.Fatalf("Accepted=%v Sent=%v, want true/true", result.Accepted, result.Sent)
 			}
 		})
+	}
+}
+
+func TestLocalSignalBootIDReadErrorNotExited(t *testing.T) {
+	root := writeProcRoot(t, testBootID, testPID, testStartTick)
+	if err := os.Remove(filepath.Join(string(root), "sys", "kernel", "random", "boot_id")); err != nil {
+		t.Fatalf("remove boot_id fixture: %v", err)
+	}
+	fd := &fakePIDFD{fd: 21}
+	svc := action.NewService(baseOptions(root, fd))
+	result, err := svc.Execute(context.Background(), testRequest(testTarget()))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(fd.sent) != 0 {
+		t.Fatalf("sent signals = %v, want none", fd.sent)
+	}
+	if result.State != model.Incomplete || !strings.Contains(result.Reason, "boot id") {
+		t.Fatalf("result = %v (%q), want Incomplete boot id reason", result.State, result.Reason)
+	}
+	if result.State == model.Exited || result.Presence.State == model.Exited {
+		t.Fatalf("boot id read error reported as exited: %+v", result)
+	}
+	if result.Accepted || result.Sent {
+		t.Fatalf("Accepted=%v Sent=%v, want false/false", result.Accepted, result.Sent)
+	}
+	if err := result.Validate(); err != nil {
+		t.Fatalf("result invalid: %v", err)
 	}
 }
 

@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -558,10 +560,18 @@ func TestActionUnmanagedConfigRejectsBadPathAndArgs(t *testing.T) {
 	if got := app.Action().Selected; got != 1 {
 		t.Fatalf("selected action = %d, want unmanaged index 1", got)
 	}
+	_, selectedText := renderText(app, 120, 40)
+	if !strings.Contains(strings.ToLower(selectedText), "unmanaged restart depends on operator-provided") {
+		t.Fatalf("unmanaged warning missing while selected:\n%s", selectedText)
+	}
 	pressKey(app, KeyEnter)
 	av := app.Action()
 	if av.Phase != ActionConfigUnmanaged {
 		t.Fatalf("phase = %v, want ActionConfigUnmanaged", av.Phase)
+	}
+	_, configText := renderText(app, 120, 40)
+	if !strings.Contains(strings.ToLower(configText), "unmanaged restart depends on operator-provided") {
+		t.Fatalf("unmanaged warning missing while configuring:\n%s", configText)
 	}
 	if av.UnmanagedExecutable != "/usr/bin/unmanaged" || av.UnmanagedDir == "" {
 		t.Fatalf("unmanaged defaults = %q / %q", av.UnmanagedExecutable, av.UnmanagedDir)
@@ -608,6 +618,10 @@ func TestActionUnmanagedConfigRejectsBadPathAndArgs(t *testing.T) {
 		len(av.Request.Unmanaged.Args) != 2 || av.Request.Unmanaged.Args[0] != "--flag" ||
 		av.Request.Unmanaged.Args[1] != "two words" {
 		t.Fatalf("unmanaged request = %+v", av.Request)
+	}
+	_, confirmText := renderText(app, 120, 40)
+	if !strings.Contains(confirmText, "--flag") || !strings.Contains(confirmText, "two words") {
+		t.Fatalf("unmanaged confirmation does not show parsed argv values:\n%s", confirmText)
 	}
 }
 
@@ -1095,14 +1109,19 @@ func TestActionProcessLensContainerRestartPlan(t *testing.T) {
 	}
 	_, text := renderText(app, 140, 45)
 	lower := strings.ToLower(text)
-	if !strings.Contains(lower, "10s") || !strings.Contains(lower, "grace") {
-		t.Fatalf("process-lens complete container plan missing Docker warning:\n%s", text)
+	if strings.Contains(lower, "10s") || strings.Contains(lower, "grace") {
+		t.Fatalf("process-lens Docker warning shown before selecting container restart:\n%s", text)
 	}
 
 	// Select Restart container (item 2 after Stop process) and confirm locally.
 	pressKey(app, KeyDown)
 	if got := app.Action().Selected; got != 1 {
 		t.Fatalf("selected item = %d, want container restart index 1", got)
+	}
+	_, text = renderText(app, 140, 45)
+	lower = strings.ToLower(text)
+	if !strings.Contains(lower, "10s") || !strings.Contains(lower, "grace") {
+		t.Fatalf("process-lens complete container plan missing Docker warning after selection:\n%s", text)
 	}
 	pressKey(app, KeyEnter)
 	req := app.Action().Request
@@ -1226,5 +1245,407 @@ func TestActionConfigAllowsRuneQAndCtrlCQuits(t *testing.T) {
 	effects := pressKey(app, KeyCtrlC)
 	if !hasEffect[QuitEffect](effects) || app.Action().Open {
 		t.Fatalf("Ctrl-C did not quit/close config: effects=%#v action=%+v", effects, app.Action())
+	}
+}
+
+func TestActionContainerMainProcessWithoutProcessContainerID(t *testing.T) {
+	containerID := "8888888888888888888888888888888888888888888888888888888888888888"
+	proc := actionTestProc(242, "container-init", actionTestOperatorUID)
+	if proc.ContainerID != "" {
+		t.Fatal("fixture process unexpectedly has ContainerID")
+	}
+	container := actionTestContainer(containerID, "web", proc.ID.PID)
+	app := newActionTestApp(t, 140, 45, nil, nil, proc)
+	actionInjectContainer(t, app, container, model.DockerModeRootless)
+	av := actionOpenChoose(t, app)
+	if item, ok := actionPlanItemForTest(av.Plan, model.ActionRestartUnmanaged); ok {
+		t.Fatalf("container main process without Process.ContainerID offered unmanaged restart: %+v", item)
+	}
+	foundReason := false
+	for _, unavailable := range av.Plan.Unavailable {
+		if unavailable.Kind == model.ActionRestartUnmanaged && unavailable.Reason == "container main process" {
+			foundReason = true
+		}
+	}
+	if !foundReason {
+		t.Fatalf("unmanaged unavailable reason missing: %+v", av.Plan.Unavailable)
+	}
+	_, text := renderText(app, 140, 45)
+	if !strings.Contains(strings.ToLower(text), "container main process") {
+		t.Fatalf("container main process warning missing:\n%s", text)
+	}
+}
+
+func actionPlanItemForTest(plan action.Plan, kind model.ActionKind) (action.PlanItem, bool) {
+	for _, item := range plan.Items {
+		if item.Kind == kind {
+			return item, true
+		}
+	}
+	return action.PlanItem{}, false
+}
+
+func TestActionSystemContainerHelperResolvesUnprivilegedIdentity(t *testing.T) {
+	containerID := "9999999999999999999999999999999999999999999999999999999999999999"
+	proc := actionTestProc(243, "container-init", actionTestOperatorUID)
+	proc.ContainerID = containerID
+	container := actionTestContainer(containerID, "web", proc.ID.PID)
+	container.CgroupID = 0
+	container.NetNSInode = 0
+	launcher := newActionRecordingLauncher(access.FakeAllow)
+	app := newActionTestApp(t, 140, 45, launcher, nil, proc)
+	actionInjectContainer(t, app, container, model.DockerModeSystem)
+	av := actionOpenChoose(t, app)
+	item, ok := actionPlanItemForTest(av.Plan, model.ActionRestartContainer)
+	if !ok {
+		t.Fatalf("system container restart missing for unprivileged partial target: %+v", av.Plan)
+	}
+	if item.Elevation != model.ActionElevationHelper {
+		t.Fatalf("container elevation = %q, want helper", item.Elevation)
+	}
+	_, openText := renderText(app, 140, 45)
+	if strings.Contains(strings.ToLower(openText), "10s") || strings.Contains(strings.ToLower(openText), "stop grace") {
+		t.Fatalf("Docker restart warning shown while signal action selected:\n%s", openText)
+	}
+	for i, candidate := range av.Plan.Items {
+		if candidate.Kind == model.ActionRestartContainer {
+			for app.Action().Selected != i {
+				pressKey(app, KeyDown)
+			}
+			break
+		}
+	}
+	_, text := renderText(app, 140, 45)
+	lower := strings.ToLower(text)
+	for _, want := range []string{"10s", "grace", "helper"} {
+		if !strings.Contains(lower, want) {
+			t.Fatalf("selected container restart modal missing %q:\n%s", want, text)
+		}
+	}
+	pressKey(app, KeyEnter)
+	av = app.Action()
+	if av.Phase != ActionConfirm || av.Request.Kind != model.ActionRestartContainer ||
+		av.Request.Container == nil || av.Request.Container.CgroupID != 0 || av.Request.Container.NetNSInode != 0 {
+		t.Fatalf("container confirm state = %+v", av)
+	}
+	if err := av.Request.Validate(); err != nil {
+		t.Fatalf("partial container request invalid: %v", err)
+	}
+	if err := av.Request.ValidateHelper(); err != nil {
+		t.Fatalf("partial container helper request invalid: %v", err)
+	}
+	effects := pressKey(app, KeyEnter)
+	if !hasEffect[ActionExecuteEffect](effects) {
+		t.Fatalf("helper container confirm did not emit execute effect: %#v", effects)
+	}
+	reqs := launcher.recorded()
+	if len(reqs) != 1 || reqs[0].Kind != access.ScopeAction || reqs[0].Action == nil ||
+		reqs[0].Action.Kind != model.ActionRestartContainer || reqs[0].Action.Container == nil ||
+		reqs[0].Action.Container.CgroupID != 0 || reqs[0].Action.Container.NetNSInode != 0 {
+		t.Fatalf("helper container scope request = %+v", reqs)
+	}
+	if err := reqs[0].Action.ValidateHelper(); err != nil {
+		t.Fatalf("helper container scope action invalid: %v", err)
+	}
+
+	t.Run("rootless partial identity stays unavailable", func(t *testing.T) {
+		proc := actionTestProc(244, "rootless-init", actionTestOperatorUID)
+		proc.ContainerID = containerID
+		container := actionTestContainer(containerID, "rootless-web", proc.ID.PID)
+		container.CgroupID = 0
+		container.NetNSInode = 0
+		app := newActionTestApp(t, 140, 45, nil, nil, proc)
+		actionInjectContainer(t, app, container, model.DockerModeRootless)
+		av := actionOpenChoose(t, app)
+		if item, ok := actionPlanItemForTest(av.Plan, model.ActionRestartContainer); ok {
+			t.Fatalf("rootless partial identity offered container restart: %+v", item)
+		}
+		_, text := renderText(app, 140, 45)
+		if strings.Contains(strings.ToLower(text), "stop grace") {
+			t.Fatalf("rootless partial identity showed Docker restart warning:\n%s", text)
+		}
+	})
+}
+
+func TestActionResultReplacementLabelsDistinguishUnmanagedOutcomes(t *testing.T) {
+	proc := actionTestProc(250, "unmanaged-status", actionTestOperatorUID)
+	original := proc.ID
+	cases := []struct {
+		name    string
+		result  model.ActionResult
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "still present",
+			result: model.ActionResult{
+				Kind: model.ActionRestartUnmanaged, State: model.Measured,
+				Reason:   "original still running; replacement not started",
+				Accepted: true, Sent: true, ObservedAt: testTime,
+				Presence: model.ProcessPresence{State: model.Measured, ObservedAt: testTime, Present: &original},
+			},
+			want:    []string{"replacement not started", "still present"},
+			notWant: []string{"replacement not observed"},
+		},
+		{
+			name: "launch failure",
+			result: model.ActionResult{
+				Kind: model.ActionRestartUnmanaged, State: model.Denied,
+				Reason: "permission denied", Accepted: true, Sent: true, ObservedAt: testTime,
+				Presence: model.ProcessPresence{State: model.Measured, ObservedAt: testTime},
+			},
+			want:    []string{"replacement not started", "denied"},
+			notWant: []string{"replacement not observed"},
+		},
+		{
+			name: "started identity unavailable",
+			result: model.ActionResult{
+				Kind: model.ActionRestartUnmanaged, State: model.Incomplete,
+				Reason: "replacement identity unavailable", Accepted: true, Sent: true,
+				Started: true, ObservedAt: testTime,
+				Presence: model.ProcessPresence{State: model.Measured, ObservedAt: testTime},
+			},
+			want:    []string{"started", "identity unavailable"},
+			notWant: []string{"replacement not started", "replacement not observed"},
+		},
+		{
+			name: "accepted managed restart not observed",
+			result: model.ActionResult{
+				Kind: model.ActionRestartUnit, State: model.Incomplete,
+				Reason: "replacement not yet observed", Accepted: true, ObservedAt: testTime,
+				Presence: model.ProcessPresence{State: model.Measured, ObservedAt: testTime},
+			},
+			want:    []string{"replacement not observed", "replacement not yet observed"},
+			notWant: []string{"replacement not started"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newActionTestApp(t, 140, 45, nil, nil, proc)
+			_, gen := actionStartLocalRunning(t, app)
+			app.Update(ActionResultEvent{Generation: gen, Result: tc.result})
+			_, text := renderText(app, 140, 45)
+			lower := strings.ToLower(text)
+			for _, want := range tc.want {
+				if !strings.Contains(lower, want) {
+					t.Fatalf("result render missing %q:\n%s", want, text)
+				}
+			}
+			for _, unwanted := range tc.notWant {
+				if strings.Contains(lower, unwanted) {
+					t.Fatalf("result render unexpectedly contains %q:\n%s", unwanted, text)
+				}
+			}
+		})
+	}
+}
+
+func TestActionHelperFailureMappingCategories(t *testing.T) {
+	cases := []struct {
+		name        string
+		code        string
+		message     string
+		want        string
+		notWant     string
+		wantInError bool
+	}{
+		{
+			name: "process already exited", code: access.CodeOutOfScope,
+			message: "process already exited", want: "process already exited", notWant: "no longer valid",
+		},
+		{
+			name: "process identity changed", code: access.CodeOutOfScope,
+			message: "process identity changed", want: "identity changed", notWant: "no longer valid",
+		},
+		{
+			name: "container init identity changed", code: access.CodeOutOfScope,
+			message: "container init process mismatch", want: "container identity changed", notWant: "no longer valid",
+		},
+		{
+			name: "engine socket identity changed", code: access.CodeOutOfScope,
+			message: "engine socket identity changed", want: "engine socket identity changed", notWant: "no longer valid",
+		},
+		{
+			name: "container identity missing", code: access.CodeOutOfScope,
+			message: "container cgroup unavailable", want: "container identity unavailable", notWant: "no longer valid",
+		},
+		{
+			name: "session expired", code: access.CodeSessionExpired,
+			message: "session expired", want: "expired", notWant: "execution error",
+		},
+		{
+			name: "untrusted message not echoed", code: access.CodeOutOfScope,
+			message: "secret-argv-\x1b[31m", want: "no longer valid", notWant: "secret-argv",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			message, hint := actionErrorDetails(&access.RemoteError{Code: tc.code, Message: tc.message})
+			if !strings.Contains(strings.ToLower(message), tc.want) {
+				t.Fatalf("mapped message = %q, want substring %q", message, tc.want)
+			}
+			if tc.notWant != "" && strings.Contains(strings.ToLower(message), tc.notWant) {
+				t.Fatalf("mapped message = %q, must not contain %q", message, tc.notWant)
+			}
+			if hint == "" {
+				t.Fatal("mapped failure has empty hint")
+			}
+		})
+	}
+
+	t.Run("apply result maps exited, identity, expired, and untrusted failures", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			code string
+			msg  string
+			want string
+		}{
+			{"exited", access.CodeOutOfScope, "process already exited", "process already exited"},
+			{"identity changed", access.CodeOutOfScope, "process identity changed", "identity changed"},
+			{"container identity changed", access.CodeOutOfScope, "container init process mismatch", "container identity changed"},
+			{"expired", access.CodeSessionExpired, "session expired", "expired"},
+			{"untrusted message", access.CodeOutOfScope, "secret-argv-value", "no longer valid"},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				proc := actionTestProc(255, "mapped-failure", actionTestOperatorUID)
+				app := newActionTestApp(t, 140, 45, nil, nil, proc)
+				_, gen := actionStartLocalRunning(t, app)
+				app.Update(ActionResultEvent{
+					Generation: gen,
+					Err:        &access.RemoteError{Code: tc.code, Message: tc.msg},
+				})
+				av := app.Action()
+				echoed := tc.name == "untrusted message" && strings.Contains(av.Error, tc.msg)
+				if av.Phase != ActionFailed || !strings.Contains(strings.ToLower(av.Error), tc.want) || echoed {
+					t.Fatalf("failed action state = %+v, want error containing %q without untrusted message", av, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestActionDigitSelectionDisambiguation(t *testing.T) {
+	t.Run("multiple actions digits select actions", func(t *testing.T) {
+		proc := actionTestProc(251, "digit-proc", actionTestOperatorUID)
+		app := newActionTestApp(t, 140, 45, nil, nil, proc)
+		av := actionOpenChoose(t, app)
+		if len(av.Plan.Items) != 2 || av.Plan.Items[0].Kind != model.ActionSignalProcess ||
+			av.Plan.Items[1].Kind != model.ActionRestartUnmanaged {
+			t.Fatalf("plan items = %+v, want signal then unmanaged", av.Plan.Items)
+		}
+		pressRune(app, '2')
+		av = app.Action()
+		if av.Selected != 1 || av.SignalIndex != 0 {
+			t.Fatalf("digit 2 selection = selected %d signal %d, want action 1 signal 0", av.Selected, av.SignalIndex)
+		}
+		pressRune(app, '4')
+		av = app.Action()
+		if av.Selected != 1 || av.SignalIndex != 0 {
+			t.Fatalf("digit 4 unexpectedly changed signal while multiple actions exist: %+v", av)
+		}
+		pressKey(app, KeyUp)
+		if app.Action().Selected != 0 {
+			t.Fatalf("KeyUp did not return to signal action: %+v", app.Action())
+		}
+		pressKey(app, KeyRight)
+		if app.Action().SignalIndex != 1 {
+			t.Fatalf("Right did not cycle signal: %+v", app.Action())
+		}
+		pressRune(app, 's')
+		if app.Action().SignalIndex != 2 {
+			t.Fatalf("s did not cycle signal: %+v", app.Action())
+		}
+	})
+
+	t.Run("single signal action digits select signal", func(t *testing.T) {
+		proc := actionTestProc(252, "other-digit-proc", 2000)
+		app := newActionTestApp(t, 140, 45, nil, nil, proc)
+		av := actionOpenChoose(t, app)
+		if len(av.Plan.Items) != 1 || av.Plan.Items[0].Kind != model.ActionSignalProcess {
+			t.Fatalf("plan items = %+v, want single signal action", av.Plan.Items)
+		}
+		_, text := renderText(app, 140, 45)
+		if !strings.Contains(text, "1-4 select") {
+			t.Fatalf("single signal action hint missing digit range:\n%s", text)
+		}
+		pressRune(app, '2')
+		if got := app.Action().SignalIndex; got != 1 {
+			t.Fatalf("signal index after digit 2 = %d, want 1", got)
+		}
+		pressRune(app, '4')
+		if got := app.Action().SignalIndex; got != 3 {
+			t.Fatalf("signal index after digit 4 = %d, want 3", got)
+		}
+	})
+}
+
+func TestActionStaleTargetResultClosesResources(t *testing.T) {
+	proc := actionTestProc(253, "stale-target-proc", 2000)
+	launcher := newActionRecordingLauncher(access.FakeAllow)
+	app := newActionTestApp(t, 140, 45, launcher, nil, proc)
+	actionReachConfirm(t, app)
+	effects := pressKey(app, KeyEnter)
+	if !hasEffect[ActionExecuteEffect](effects) {
+		t.Fatalf("helper confirm missing execute effect: %#v", effects)
+	}
+	av := app.Action()
+	if av.Phase != ActionRunning || av.Client == nil {
+		t.Fatalf("running state = %+v, want helper client attached", av)
+	}
+	client := av.Client
+	gen := av.Generation
+	app.selected = procID(999)
+	effects = app.Update(ActionResultEvent{
+		Generation: gen,
+		Result:     validActionResult(model.ActionSignalProcess, model.ProcessPresence{State: model.Measured, ObservedAt: testTime}),
+	})
+	if len(effects) != 0 {
+		t.Fatalf("stale target result emitted refresh effects: %#v", effects)
+	}
+	av = app.Action()
+	if !av.Open || av.Phase != ActionFailed || av.Client != nil || av.Result.Kind != "" ||
+		!strings.Contains(strings.ToLower(av.Error), "stale") {
+		t.Fatalf("stale target state = %+v, want failed stale state with closed client", av)
+	}
+	assertClientClosed(t, client)
+	pressKey(app, KeyEsc)
+	if app.Action().Open || app.Action().Phase != ActionClosed {
+		t.Fatalf("modal remained stuck after stale target failure: %+v", app.Action())
+	}
+}
+
+func TestActionUnmanagedConfirmationShowsSanitizedParsedArgs(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "worker")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write executable fixture: %v", err)
+	}
+	proc := actionTestProc(254, "unmanaged-confirm", actionTestOperatorUID)
+	proc.Exe = measured(exe)
+	app := newActionTestApp(t, 140, 45, nil, nil, proc)
+	actionOpenChoose(t, app)
+	pressKey(app, KeyDown)
+	pressKey(app, KeyEnter)
+	if app.Action().Phase != ActionConfigUnmanaged {
+		t.Fatalf("phase = %v, want unmanaged config", app.Action().Phase)
+	}
+	app.action.UnmanagedExecutable = exe
+	app.action.UnmanagedDir = dir
+	app.action.UnmanagedArgs = "--flag 'two words' bidi\u202e"
+	pressKey(app, KeyEnter)
+	if av := app.Action(); av.Phase != ActionConfirm {
+		t.Fatalf("confirm phase = %v (error=%q), want ActionConfirm", av.Phase, av.Error)
+	}
+	if len(app.Action().Request.Unmanaged.Args) != 3 ||
+		app.Action().Request.Unmanaged.Args[1] != "two words" {
+		t.Fatalf("parsed argv = %+v", app.Action().Request.Unmanaged.Args)
+	}
+	s, text := renderText(app, 140, 45)
+	assertAllCellsSafe(t, s, "action unmanaged confirmation")
+	for _, want := range []string{"--flag", "two words", `\u202e`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("unmanaged confirmation missing %q:\n%s", want, text)
+		}
 	}
 }

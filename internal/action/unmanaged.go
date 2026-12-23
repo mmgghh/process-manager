@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -184,7 +185,15 @@ func (s *Service) executeUnmanagedRestart(ctx context.Context, target model.Unma
 		if !result.State.Valid() {
 			result.State = model.Incomplete
 		}
-		result.Reason = "original still running; replacement not started"
+		if outcome.presence.State == model.Measured {
+			result.Reason = "original still running; replacement not started"
+		} else {
+			detail := strings.TrimSpace(outcome.presence.Reason)
+			if detail == "" {
+				detail = "original state unknown"
+			}
+			result.Reason = detail + "; replacement not started"
+		}
 		return result
 	}
 	if ctx.Err() != nil {

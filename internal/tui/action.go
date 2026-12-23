@@ -153,18 +153,9 @@ func (a *App) selectedActionSignal(item action.PlanItem) model.SignalName {
 	return item.Signals[idx]
 }
 
-func (a *App) planHasElevation(elev model.ActionElevation) bool {
-	for _, item := range a.action.Plan.Items {
-		if item.Elevation == elev {
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) actionContainerPlanInput(container model.Container) (model.ContainerTarget, string, model.DockerMode, bool) {
 	scope := containerScopeForContainer(a, container)
-	if err := scope.Validate(); err != nil {
+	if scope.InitProcess.IsZero() || scope.InitProcess.Validate() != nil {
 		return model.ContainerTarget{}, "", "", false
 	}
 	initProcess := scope.InitProcess
@@ -179,7 +170,15 @@ func (a *App) actionContainerPlanInput(container model.Container) (model.Contain
 	if err := target.Validate(); err != nil {
 		return model.ContainerTarget{}, "", "", false
 	}
-	return target, scope.EngineSocket, a.containers.Engine.Mode, true
+	mode := a.containers.Engine.Mode
+	if mode != model.DockerModeSystem && (target.CgroupID == 0 || target.NetNSInode == 0) {
+		// Local and rootless container restarts must verify the complete
+		// pinned target in the operator session. System Docker helper
+		// elevation can resolve root-only cgroup/netns identity inside the
+		// helper from privileged procfs/Docker state.
+		return model.ContainerTarget{}, "", "", false
+	}
+	return target, scope.EngineSocket, mode, true
 }
 
 func (a *App) actionIsContainerMainProcess() bool {
@@ -243,8 +242,12 @@ func (a *App) openActionModal() []Effect {
 		targetLabel = fmt.Sprintf("container %s (%s)", name, shortContainerID(container.ID))
 		targetIdentity = fmt.Sprintf("container %s · engine %s · started %s · host PID %d",
 			container.ID, engineSocketDisplay, container.StartedAt.UTC().Format("2006-01-02 15:04:05"), container.HostPID)
-		scopeLine = fmt.Sprintf("container network namespace · cgroup %d · netns %d · fixed 10s restart grace",
-			container.CgroupID, container.NetNSInode)
+		if container.CgroupID == 0 || container.NetNSInode == 0 {
+			scopeLine = "container network namespace · cgroup/netns resolved by helper at scope open · fixed 10s restart grace"
+		} else {
+			scopeLine = fmt.Sprintf("container network namespace · cgroup %d · netns %d · fixed 10s restart grace",
+				container.CgroupID, container.NetNSInode)
+		}
 		targetKey = "container:" + strings.ToLower(a.containerOpenID)
 	} else {
 		proc, ok := a.actionSelectedProcess()
@@ -258,6 +261,10 @@ func (a *App) openActionModal() []Effect {
 		a.actionProcess = procCopy
 		a.actionHasProcess = true
 		if container, ok := a.containerForProcess(proc); ok {
+			if procCopy.ContainerID == "" {
+				procCopy.ContainerID = container.ID
+				a.actionProcess.ContainerID = container.ID
+			}
 			containerCopy := container
 			input.Container = &containerCopy
 			a.actionContainer = containerCopy
@@ -624,12 +631,12 @@ func (a *App) cycleActionSignal(delta int) {
 
 func (a *App) selectActionByDigit(d int) {
 	items := a.action.Plan.Items
-	if len(items) == 0 {
+	if len(items) == 0 || d < 1 {
 		return
 	}
 	if len(items) == 1 {
 		item := items[0]
-		if len(item.Signals) > 0 && d >= 1 && d <= len(item.Signals) {
+		if len(item.Signals) > 0 && d <= len(item.Signals) {
 			a.action.Selected = 0
 			a.action.SignalIndex = d - 1
 			a.action.Error = ""
@@ -637,15 +644,9 @@ func (a *App) selectActionByDigit(d int) {
 		}
 		return
 	}
-	if d >= 1 && d <= len(items) {
+	if d <= len(items) {
 		a.action.Selected = d - 1
 		a.action.SignalIndex = 0
-		a.action.Error = ""
-		a.dirty = true
-		return
-	}
-	if item, ok := a.selectedActionItem(); ok && d >= 1 && d <= len(item.Signals) {
-		a.action.SignalIndex = d - 1
 		a.action.Error = ""
 		a.dirty = true
 	}
@@ -845,11 +846,53 @@ const (
 	actionHelperUnavailableHint    = "Ask an administrator to install process-manager-helper and configure the no-argument sudoers rule."
 )
 
+func actionKnownRemoteErrorDetails(message string) (string, string, bool) {
+	switch message {
+	case "process already exited", "process exited":
+		return "Action rejected — process already exited", "Refresh the view and select the current process target before retrying.", true
+	case "process unavailable":
+		return "Action rejected — process unavailable", "Refresh the view and select the current process target before retrying.", true
+	case "process identity mismatch", "process identity changed", "process uid mismatch", "process uid unavailable":
+		return "Action rejected — process identity changed", "Refresh the view and verify the pinned process identity before retrying.", true
+	case "container init process mismatch", "container identity mismatch", "container start time mismatch",
+		"container cgroup mismatch", "container network namespace mismatch":
+		return "Action rejected — container identity changed", "Refresh the view and verify the pinned container identity before retrying.", true
+	case "container is not running":
+		return "Action rejected — container is not running", "Refresh the view, select a running container target, and confirm again.", true
+	case "container inspect incomplete", "container unavailable", "container engine unavailable":
+		return "Action unavailable — container unavailable", "Verify Docker engine access, refresh the view, and retry.", true
+	case "container cgroup unavailable", "container network namespace unavailable":
+		return "Action unavailable — container identity unavailable", "Verify helper procfs/Docker access to the container identity, then retry.", true
+	case "engine socket identity changed":
+		return "Action rejected — engine socket identity changed", "Verify the Docker engine socket, refresh the view, and confirm again.", true
+	case "engine socket must not be a symlink", "engine socket is not a unix socket", "engine socket unavailable":
+		return "Action unavailable — engine socket unavailable", "Verify the configured local Docker Unix socket and retry.", true
+	case "engine socket permission denied", "engine permission denied":
+		return "Action denied — engine socket permission denied", "Verify Docker socket permissions or use an authorized helper session.", true
+	case "unit mismatch", "main process mismatch":
+		return "Action rejected — service identity changed", "Refresh the view and verify the pinned service target before retrying.", true
+	case "unit permission denied":
+		return "Action denied — service permission denied", "Verify service permissions or use an authorized helper session.", true
+	case "unit service unavailable", "unit unavailable", "unit verification failed", "unit verification unavailable":
+		return "Action unavailable — service unavailable", "Verify systemd service access, refresh the view, and retry.", true
+	}
+	return "", "", false
+}
+
 func actionErrorDetails(err error) (message, hint string) {
 	if err == nil {
 		return "", ""
 	}
-	switch access.ErrorCode(err) {
+	code := access.ErrorCode(err)
+	if code == access.CodeOutOfScope || code == access.CodeUnavailable || code == access.CodeInvalidParams {
+		var remote *access.RemoteError
+		if errors.As(err, &remote) {
+			if knownMessage, knownHint, ok := actionKnownRemoteErrorDetails(remote.Message); ok {
+				return knownMessage, knownHint
+			}
+		}
+	}
+	switch code {
 	case access.CodeHelperUnavailable:
 		return actionHelperUnavailableMessage, actionHelperUnavailableHint
 	case access.CodeAccessDenied:
@@ -862,6 +905,8 @@ func actionErrorDetails(err error) (message, hint string) {
 		return "Action incomplete — cancelled", "Check the target state before retrying."
 	case access.CodeSessionClosed:
 		return "Action incomplete — helper action session closed", "Verify the target state before retrying; action scopes are one-shot."
+	case access.CodeSessionExpired:
+		return "Action expired — helper action session expired", "Reopen the action modal and confirm the pinned target again."
 	case access.CodeHelperClosed:
 		return "Action incomplete — helper closed before returning a result", "Check the target state and refresh before retrying."
 	case access.CodeProtocolVersion:
@@ -890,6 +935,16 @@ func (a *App) ApplyActionResult(ev ActionResultEvent) []Effect {
 		return nil
 	}
 	if a.actionTargetKey == "" || a.actionTargetKey != a.actionTargetKeyNow() {
+		if a.action.Client != nil {
+			_ = a.action.Client.Close()
+			a.action.Client = nil
+		}
+		a.actionExecutionPending = false
+		a.action.Result = model.ActionResult{}
+		a.action.Phase = ActionFailed
+		a.action.Error = "Action result stale — target changed before the result arrived"
+		a.action.Hint = "Refresh the view, select the current target, and confirm again if needed."
+		a.dirty = true
 		return nil
 	}
 	if a.action.Client != nil {

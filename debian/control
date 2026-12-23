@@ -13,15 +13,17 @@ Package: process-manager
 Architecture: linux-any
 Depends: ${misc:Depends}
 Recommends: process-manager-helper
-Description: read-only terminal inspector for processes, sockets, and Docker
+Description: terminal inspector for processes, sockets, and Docker with confirmed actions
  process-manager is a keyboard-driven terminal inspector for local processes,
  TCP/UDP sockets, Docker port mappings, and proxy indicators on one Debian 13
  host. It reads procfs, NETLINK_SOCK_DIAG, systemd D-Bus, and local Docker Unix
- sockets directly, is strictly read-only, and needs no daemon, Go runtime, or
- root privileges for basic browsing.
+ sockets directly, keeps inspection and collection read-only by default, adds
+ explicitly confirmed one-shot lifecycle actions in version 2, and needs no
+ daemon, Go runtime, or root privileges for basic browsing.
  .
- Optional restricted details and metadata-only capture use the separately
- packaged process-manager-helper package installed by an administrator.
+ Optional restricted details, metadata-only capture, and one-shot elevated
+ action scopes use the separately packaged process-manager-helper package
+ installed by an administrator.
 
 Package: process-manager-helper
 Architecture: linux-any

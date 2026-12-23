@@ -17,14 +17,19 @@ import (
 // effort and read-only: missing or unreadable procfs entries leave the field
 // at zero (the UI labels it unavailable) rather than inventing a value.
 func (c *Client) enrichContainerFromProc(container *model.Container) {
+	enrichContainerFromProc(container, c.opts.ProcRoot, c.opts.CgroupRoot)
+}
+
+// enrichContainerFromProc is the shared pure procfs/cgroup enrichment used by
+// the GET-only client and the isolated action restarter. Missing or unreadable
+// entries remain zero rather than inventing identity.
+func enrichContainerFromProc(container *model.Container, procRoot, cgroupRoot string) {
 	if container == nil || container.HostPID <= 0 {
 		return
 	}
-	procRoot := c.opts.ProcRoot
 	if procRoot == "" {
 		procRoot = "/proc"
 	}
-	cgroupRoot := c.opts.CgroupRoot
 	if cgroupRoot == "" {
 		cgroupRoot = "/sys/fs/cgroup"
 	}

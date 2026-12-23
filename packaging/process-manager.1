@@ -6,8 +6,9 @@ process-manager \- terminal inspector for local processes, sockets, Docker port 
 .RI [ \-\-version | \-\-help ]
 .SH DESCRIPTION
 .B process-manager
-is a read-only, keyboard-driven terminal inspector for one Debian 13 (trixie)
-host, used from a local terminal or an SSH session. It reads procfs directly,
+is a keyboard-driven terminal inspector with explicitly confirmed one-shot
+lifecycle actions for one Debian 13 (trixie) host, used from a local terminal
+or an SSH session. It reads procfs directly,
 queries
 .B NETLINK_SOCK_DIAG
 through
@@ -182,8 +183,10 @@ Cancel the modal or second confirmation without sending an action. While the
 action runs, navigation is blocked and only q or Ctrl-C quits.
 .TP
 .B Tab, Shift-Tab, Up, Down, j, k, 1-9
-Move among offered actions. Left/Right, s, or 1-4 select an allowlisted signal
-when a process signal action is selected. In unmanaged configuration,
+Move among offered actions; 1-9 select an offered action directly when
+multiple actions are offered. Left/Right or s cycle an allowlisted signal when
+a process signal action is selected; when the process signal action is the only
+offered action, 1-4 also select a signal directly. In unmanaged configuration,
 Tab/arrows select executable, working directory, or arguments; typing edits,
 Backspace/Delete erases, and Enter reviews the request.
 .SS Approval modal
@@ -306,7 +309,10 @@ process is labeled restricted/rootless forwarder until a container scope is
 approved. Standard rootful Docker runs container processes as root, so an
 unprivileged TUI user normally cannot read the container netns inode; container
 scope approval/capture then reports an incomplete container scope, while
-mappings, cgroup ID, and PID translation remain visible. Unsupported or
+mappings, cgroup ID, and PID translation remain visible. Confirmed lifecycle
+helper container restarts are separate: the unprivileged modal may offer them
+from ID/StartedAt/init identity, and the root helper resolves and pins the
+root-only cgroup/netns fields at action-scope open. Unsupported or
 unverified rootless variants use degraded labels rather than inferred ownership.
 Docker names, IDs, images, labels, states, and
 network modes are treated as untrusted display text.
@@ -384,10 +390,15 @@ fixed RestartUnit("replace") and bounded replacement observation. Slices,
 scopes, non-owner members, and cgroup-fallback membership are unavailable.
 .PP
 Restart container requires a complete pinned container target (full 64-hex
-container ID, StartedAt, init process identity/pidfd, cgroup ID, and network
-namespace inode), an exact non-symlink Unix engine socket whose
-path/device/inode/mode are revalidated, and fresh inspect matching that target.
-Rootless containers restart locally; standard/system containers require helper
+container ID, StartedAt, and init process identity/pidfd), an exact non-symlink
+Unix engine socket whose path/device/inode/mode are revalidated, and fresh
+inspect matching that target. Local rootless restarts also require the cgroup
+ID and network namespace inode to be readable and pinned by the operator.
+Standard/system containers require helper elevation; when an unprivileged TUI
+session cannot read the root-only cgroup/netns fields, the helper resolves and
+pins them from its privileged procfs/Docker state at action-scope open,
+rejects any supplied nonzero mismatch, and revalidates them immediately before
+the fixed POST. Rootless containers restart locally; standard/system containers require helper
 elevation. The isolated Docker action client shares no state with the GET-only
 browsing client, refuses redirects and proxies, never reads Docker config or
 context files, and sends only fixed POST

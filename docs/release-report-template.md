@@ -98,7 +98,12 @@ Profiles add required gates without changing the underlying evidence:
   the Docker container restart
   check under `PM_TEST_DOCKER_MODE`/`PM_TEST_DOCKER_HOST`. When a gate is
   requested and its prerequisites are missing or mismatched, it fails with a
-  concrete prerequisite error instead of skipping. Default fixture runs never
+  concrete prerequisite error instead of skipping. Standard Docker helper
+  container restart does not require the unprivileged operator session to read
+  root-owned container cgroup/netns entries: the root helper resolves and pins
+  those fields from its privileged procfs/Docker state at action-scope open
+  (rejecting supplied mismatches and failing concretely if unresolved), and
+  revalidates them before the fixed restart POST. Default fixture runs never
   invoke live action mutations, sudo, or Docker mutation.
 
 ## CI metadata schema

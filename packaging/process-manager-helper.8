@@ -203,8 +203,12 @@ exited/identity changed.
 .B Action: container restart
 Pins full 64-character hexadecimal container ID, StartedAt, init process
 identity/pidfd, cgroup v2 ID, network namespace inode, and exact non-symlink
-Unix engine socket path/device/inode/mode. Verifies fresh Docker inspect
-matches all pinned fields, rechecks socket identity and process identity, and
+Unix engine socket path/device/inode/mode. The requesting unprivileged scope
+may omit cgroup/netns fields when it cannot read them; the helper resolves the
+missing fields from privileged procfs/Docker state at scope open, rejects any
+provided nonzero mismatch, fails concretely if resolution is impossible, and
+pins the resolved values. Verifies fresh Docker inspect matches all pinned
+fields, rechecks socket identity and process identity, and
 uses an isolated Docker action client that shares no state with the GET-only
 browser, refuses redirects and proxies, never consults DOCKER_HOST, Docker
 config/context files, or proxy variables, and sends only fixed POST

@@ -182,8 +182,7 @@ func planContainerRestart(in PlanInput) (model.ActionElevation, bool, string) {
 	if err := target.Validate(); err != nil {
 		return "", false, "invalid container target"
 	}
-	if target.StartedAt.IsZero() || target.InitProcess == nil ||
-		target.CgroupID == 0 || target.NetNSInode == 0 {
+	if target.StartedAt.IsZero() || target.InitProcess == nil {
 		return "", false, "complete container target required"
 	}
 	if in.EngineSocket == "" || target.EngineSocket != in.EngineSocket {
@@ -199,8 +198,13 @@ func planContainerRestart(in PlanInput) (model.ActionElevation, bool, string) {
 	}
 	switch in.DockerMode {
 	case model.DockerModeRootless:
+		if target.CgroupID == 0 || target.NetNSInode == 0 {
+			return "", false, "complete container target required"
+		}
 		return model.ActionElevationLocal, true, ""
 	case model.DockerModeSystem:
+		// Root-only cgroup/netns fields may be unreadable by an ordinary
+		// TUI session; the helper resolves and pins them at scope open.
 		return model.ActionElevationHelper, true, ""
 	default:
 		return "", false, "docker engine mode unavailable"
@@ -242,6 +246,12 @@ func containerMainProcess(in PlanInput) bool {
 	}
 	if c.HostPID <= 0 || c.HostPID != p.ID.PID {
 		return false
+	}
+	if p.ContainerID == "" {
+		// Non-test snapshots do not always populate Process.ContainerID;
+		// a valid container whose host PID matches the process still
+		// identifies the container main process.
+		return model.ValidContainerID(c.ID)
 	}
 	return sameFullContainerID(p.ContainerID, c.ID)
 }

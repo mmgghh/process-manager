@@ -193,6 +193,20 @@ if [[ -f debian/process-manager-helper.sudoers ]]; then
 fi
 pass "helper path, sudoers rule, limits, and security model references agree across docs"
 
+# helper-smoke.sh uses protocol v2 and invokes the sudoers-authorized installed
+# helper after verifying the built PM_HELPER_PATH artifact matches it byte-for-byte.
+for needle in \
+  'PM_HELPER_PATH' \
+  '/usr/libexec/process-manager/helper' \
+  'cmp -s' \
+  'PROTOCOL_VERSION = 2' \
+  'sudo", "-n", "--", HELPER_PATH'; do
+  must_contain scripts/tests/helper-smoke.sh "$needle"
+done
+must_not_contain scripts/tests/helper-smoke.sh '"v": 1'
+must_not_contain scripts/tests/helper-smoke.sh 'result.get("version") != 1'
+must_not_contain scripts/tests/helper-smoke.sh '["/usr/bin/sudo", "-n", "--", path]'
+
 # Lifecycle actions, confirmation, elevation, warnings, and helper boundary.
 for needle in \
   'Press `x`' \
@@ -233,6 +247,13 @@ for pattern in 'protocol v2' 'action\.execute' 'SIGTERM'; do
   must_match README.md "$pattern"
 done
 pass "README documents confirmed lifecycle actions, signals, elevation, warnings, unmanaged rules, and protocol v2"
+
+# Unprivileged standard-Docker helper resolution of root-only cgroup/netns.
+for file in README.md docs/security-model.md packaging/process-manager.1; do
+  must_contain "$file" "resolves and pins"
+done
+must_contain packaging/process-manager-helper.8 "privileged procfs/Docker state at scope open"
+must_contain cmd/process-manager/main.go "explicitly confirmed one-shot lifecycle actions"
 
 # Capture workflow, byte semantics, backend, coverage/drops, opt-in.
 for needle in \
@@ -643,6 +664,14 @@ for needle in \
 done
 must_not_contain packaging/process-manager-helper.8 "Version is 1"
 pass "man pages cover keys, environment, helper setup/operations, lifecycle actions, audit, and capture semantics"
+
+# Digit shortcuts and qualified descriptions stay aligned with implemented behavior.
+must_contain README.md "only offered action"
+must_contain packaging/process-manager.1 "also select a signal"
+must_not_contain README.md "or \`1\`-\`4\` select"
+must_not_contain packaging/process-manager.1 "is a read-only"
+must_not_contain debian/control "strictly read-only"
+must_contain debian/control "confirmed one-shot lifecycle actions"
 
 if command -v groff >/dev/null 2>&1; then
   tmp_groff_err="$(mktemp)"

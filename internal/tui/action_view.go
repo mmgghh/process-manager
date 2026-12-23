@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/model"
@@ -83,7 +85,12 @@ func (a *App) renderAction(dst *Surface) {
 				}
 				parts = append(parts, label)
 			}
-			draw(" Signals: "+strings.Join(parts, " ")+" (Left/Right, s, or 1-4 select; default TERM; KILL requires a second confirmation)", theme.Label, 3)
+			digitHint := ""
+			if len(a.action.Plan.Items) == 1 {
+				digitHint = fmt.Sprintf(", or 1-%d", len(item.Signals))
+			}
+			draw(fmt.Sprintf(" Signals: %s (Left/Right or s%s select; default TERM; KILL requires a second confirmation)",
+				strings.Join(parts, " "), digitHint), theme.Label, 3)
 		}
 		if len(a.action.Plan.Unavailable) > 0 {
 			draw(" Unavailable:", theme.Label, 1)
@@ -199,17 +206,35 @@ func (a *App) renderAction(dst *Surface) {
 	dst.PutText(0, h-1, w, footer, theme.Muted)
 }
 
+func (a *App) actionWarningTarget() (model.ActionKind, model.ActionElevation) {
+	switch a.action.Phase {
+	case ActionChoose:
+		if item, ok := a.selectedActionItem(); ok {
+			return item.Kind, item.Elevation
+		}
+		return "", ""
+	case ActionConfigUnmanaged:
+		return model.ActionRestartUnmanaged, model.ActionElevationLocal
+	case ActionConfirm, ActionKillConfirm, ActionRunning, ActionResult, ActionFailed:
+		return a.action.Request.Kind, a.action.Request.Elevation
+	default:
+		return "", ""
+	}
+}
+
 func (a *App) actionWarnings() []string {
+	kind, elevation := a.actionWarningTarget()
 	var warnings []string
-	if a.actionIsContainerMainProcess() {
+	if a.actionIsContainerMainProcess() && (kind == model.ActionSignalProcess || kind == model.ActionRestartUnmanaged) {
 		warnings = append(warnings,
 			"container main process — stopping or restarting it affects all processes in the container/PID namespace.")
 	}
-	if a.actionHasContainer && (a.actionContainerOverlay || a.actionContainerComplete) {
+	if a.actionHasContainer && kind == model.ActionRestartContainer &&
+		(a.actionContainerOverlay || a.actionContainerComplete) {
 		warnings = append(warnings,
 			"Container restart stops all processes in the container; fixed 10s grace (Docker restart t=10).")
 	}
-	if a.planHasElevation(model.ActionElevationHelper) {
+	if elevation == model.ActionElevationHelper {
 		if a.launcher == nil {
 			warnings = append(warnings,
 				"helper unavailable — install process-manager-helper and configure /etc/sudoers.d/process-manager; no elevated mutation can run.")
@@ -218,7 +243,7 @@ func (a *App) actionWarnings() []string {
 				"helper elevation runs exactly one action through a fresh one-shot action scope and is never retried automatically.")
 		}
 	}
-	if a.actionHasProcess && a.action.Request.Kind == model.ActionRestartUnmanaged {
+	if a.actionHasProcess && kind == model.ActionRestartUnmanaged {
 		warnings = append(warnings,
 			"unmanaged restart depends on operator-provided executable, directory, and parsed arguments; it never invokes a shell or escalates to the helper.")
 	}
@@ -260,10 +285,36 @@ func actionRequestSummary(req model.ActionRequest) string {
 			shortContainerID(req.Container.ContainerID), req.Container.EngineSocket,
 			req.Container.CgroupID, req.Container.NetNSInode)
 	case req.Unmanaged != nil:
-		return fmt.Sprintf("unmanaged restart of PID %d · executable %s · dir %s · %d argument(s)",
-			req.Unmanaged.Original.PID, req.Unmanaged.Executable, req.Unmanaged.Dir, len(req.Unmanaged.Args))
+		return fmt.Sprintf("unmanaged restart of PID %d · executable %s · dir %s · args: %s",
+			req.Unmanaged.Original.PID, req.Unmanaged.Executable, req.Unmanaged.Dir, actionArgsDisplay(req.Unmanaged.Args))
 	}
 	return "no request"
+}
+
+func actionArgsDisplay(args []string) string {
+	if len(args) == 0 {
+		return "(none)"
+	}
+	parts := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" {
+			parts = append(parts, "''")
+			continue
+		}
+		needsQuote := false
+		for _, r := range arg {
+			if unicode.IsSpace(r) || unicode.IsControl(r) || r == '\'' || r == '"' || r == '\\' {
+				needsQuote = true
+				break
+			}
+		}
+		if needsQuote {
+			parts = append(parts, strconv.Quote(arg))
+		} else {
+			parts = append(parts, arg)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func (a *App) renderActionOutcome(draw func(string, Style, int), theme Theme) {
@@ -330,10 +381,26 @@ func (a *App) renderActionOutcome(draw func(string, Style, int), theme Theme) {
 				line += " · started " + r.ReplacementStartedAt.UTC().Format("2006-01-02 15:04:05 UTC")
 			}
 			draw(line, theme.Label, 2)
+		case r.Started:
+			line := " Replacement: started · identity unavailable"
+			if r.Reason != "" {
+				line += " (" + r.Reason + ")"
+			}
+			draw(line, theme.Warning, 2)
+		case r.Kind == model.ActionRestartUnmanaged:
+			draw(" Replacement not started", theme.Warning, 2)
 		case r.Accepted:
-			draw(" Replacement: not observed (replacement not observed)", theme.Warning, 2)
+			line := " Replacement not observed"
+			if r.Reason != "" {
+				line += " (" + r.Reason + ")"
+			}
+			draw(line, theme.Warning, 2)
 		default:
-			draw(" Replacement: not started (replacement not observed)", theme.Warning, 2)
+			line := " Replacement not started"
+			if r.Reason != "" {
+				line += " (" + r.Reason + ")"
+			}
+			draw(line, theme.Warning, 2)
 		}
 	}
 	if !r.ObservedAt.IsZero() {

@@ -260,9 +260,10 @@ Two top-level lenses keep search unambiguous: **Processes** and **Ports**.
   memory; Backspace/Delete clears retained results and closes; arrows scroll.
   Results last only for the terminal session and are cleared on app exit.
 - **Lifecycle action modal:** action list navigation via Tab/Shift-Tab,
-  Up/Down, `j`/`k`, or `1`-`9`; Left/Right, `s`, or `1`-`4` select an
-  allowlisted signal when a process signal action is selected; Enter/`y`
-  chooses or confirms; Esc/`n` cancels. In unmanaged configuration, Tab/arrows
+  Up/Down, `j`/`k`, or `1`-`9` select offered actions; Left/Right or `s`
+  cycle a signal when a process signal action is selected (when the process
+  signal action is the only offered action, `1`-`4` also select a signal
+  directly); Enter/`y` chooses or confirms; Esc/`n` cancels. In unmanaged configuration, Tab/arrows
   select executable, working directory, or arguments; typing edits,
   Backspace/Delete erases, Enter reviews the request, and Esc cancels. The
   confirmation shows target identity, elevation, and warnings; `SIGKILL`
@@ -336,8 +337,15 @@ is labeled unavailable).
   network-namespace inode is explicitly unavailable and container-scope
   approval/capture reports an incomplete container scope unless site
   permissions allow reading it; host/container PID translation, cgroup ID,
-  mappings, and bindings remain available. Rootless Docker exposes the netns
-  inode to its owner and supports approved container scope.
+  mappings, and bindings remain available. Confirmed lifecycle container
+  restarts are separate: an unprivileged TUI session may offer helper-elevated
+  standard Docker restart from the known full container ID, `StartedAt`, and
+  init process identity even when root-only cgroup/netns fields are unreadable;
+  the root helper resolves and pins them from privileged procfs/Docker state at
+  action-scope open, rejects any supplied nonzero mismatch, revalidates
+  immediately before the fixed POST, and fails concretely if it cannot resolve
+  them. Rootless Docker exposes the netns inode to its owner and supports
+  approved container scope.
 - **Rootless Docker:** host networking can use the RootlessKit namespace rather
   than the host network namespace (as in the tested Debian 13 rootless
   configuration; Docker versions/modes differ), so host socket enumeration will
@@ -385,8 +393,9 @@ reject the action without sending anything.
 
 - **Stop process (signal):** `x` offers allowlisted signals `TERM` (default),
   `HUP`, `INT`, and `KILL`; numeric signal values and other signal names are
-  rejected. Left/Right, `s`, or `1`-`4` select a signal when the process
-  signal action is selected. SIGKILL requires a separate second explicit confirmation
+  rejected. Left/Right or `s` cycle signals when the process signal action is
+  selected; when the process signal action is the only offered action, `1`-`4`
+  also select a signal directly. SIGKILL requires a separate second explicit confirmation
   warning that it cannot be caught and kills the pinned process immediately.
   Targets are pinned by boot ID, PID, start ticks, effective UID, and pidfd; the
   process is revalidated before one signal is sent and there is no automatic
@@ -412,15 +421,22 @@ reject the action without sending anything.
   PID. Slices, scopes, non-owner members, and cgroup-fallback membership are
   not offered.
 - **Restart container:** Restarts only a complete pinned container target
-  (full 64-hex container ID, `StartedAt`, init process identity, cgroup ID,
-  and network namespace inode) over an exact non-symlink Unix engine socket
-  whose path/device/inode/mode are revalidated. The isolated Docker action
-  client shares no state with the GET-only browsing client, refuses redirects
-  and proxies, never reads Docker config/context files, validates fresh
-  inspect, and sends only the fixed
-  `POST /containers/<id>/restart?t=10` (fixed 10-second stop grace). It then
-  polls bounded fresh inspect for a replacement instance. Rootless containers
-  restart locally; standard/system containers require helper elevation.
+  (full 64-hex container ID, `StartedAt`, init process identity, and exact
+  non-symlink Unix engine socket whose path/device/inode/mode are revalidated)
+  plus cgroup ID and network namespace inode. Local rootless restarts require
+  the operator session to read and pin all those fields. Standard/system
+  containers require helper elevation; when the unprivileged session cannot
+  read root-owned cgroup/netns entries, it may still offer helper restart from
+  ID/`StartedAt`/init identity and the helper resolves and pins the missing
+  cgroup/netns identity from privileged procfs/Docker state at scope open,
+  rejecting supplied nonzero mismatches and revalidating before mutation.
+  The isolated Docker action client shares no state with the GET-only browsing
+  client, refuses redirects and proxies, never reads Docker config/context
+  files, validates fresh inspect, and sends only the fixed
+  `POST /containers/<id>/restart?t=10` (fixed 10-second stop grace) with a
+  restart timeout covering that grace plus margin. It then polls bounded fresh
+  inspect for a replacement instance. Rootless containers restart locally;
+  standard/system containers require helper elevation.
 - **Restart unmanaged command:** Offered only for an operator-owned process
   that is neither a confirmed systemd service owner nor a container main
   process, and always runs with local elevation under the operator account and
@@ -492,6 +508,12 @@ root and refuses ordinary callers. Helper smoke test (explicit opt-in):
 ```sh
 PM_TEST_HELPER=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash scripts/tests/helper-smoke.sh
 ```
+
+`helper-smoke.sh` validates `PM_HELPER_PATH`, verifies it identifies
+`process-manager-helper` and matches the installed
+`/usr/libexec/process-manager/helper` byte-for-byte, then invokes only that
+installed path through the exact no-argument sudoers rule using protocol v2
+frames (version 1 frames are rejected by the helper).
 
 Pressing `a` (or starting capture with `c`) opens a confirmation naming the
 exact target identity (process boot/PID/start ticks, local port+netns+bind or
@@ -777,8 +799,11 @@ and re-confirm the current target identity before retrying.
   not be confirmed within the bounded observation window or the action result
   is incomplete; check service/container state and do not assume success.
 - `original still running; replacement not started` — unmanaged restart sent
-  `SIGTERM` but the original process was not confirmed exited, so the
-  replacement command was not launched; nothing was re-sent or escalated.
+  `SIGTERM` but the original process was still observed, so the replacement
+  command was not launched; other incomplete/denied presence observations use
+  `<presence reason>; replacement not started` (or `original state unknown;
+  replacement not started`) and never claim the original is still running.
+  Nothing was re-sent or escalated.
 
 Action results and history are memory-only and never logged or persisted; closing
 the modal or exiting the app discards them.
@@ -853,12 +878,13 @@ PM_TEST_HELPER_ACTIONS=1 PM_HELPER_PATH="$PWD/dist/process-manager-helper" bash 
 ```
 
 Live host comparison (`PM_TEST_HOST=1`), Docker (rootless or standard with an
-explicit Unix socket), real-helper, live-capture, local actions
-(`PM_TEST_ACTIONS=1`), helper actions (`PM_TEST_HELPER_ACTIONS=1` with
-`PM_HELPER_PATH` pointing at the built helper, verified to identify
-`process-manager-helper` and match the installed helper byte-for-byte before
-using the exact no-argument sudoers rule), and stress checks are explicit
-opt-ins; required gates fail on missing or mismatched environments rather than
+explicit Unix socket), real-helper (`PM_TEST_HELPER=1` with `PM_HELPER_PATH`
+verified like the helper action gate, using protocol v2 through the installed
+sudoers-authorized path), live-capture, local actions (`PM_TEST_ACTIONS=1`),
+helper actions (`PM_TEST_HELPER_ACTIONS=1` with `PM_HELPER_PATH` pointing at
+the built helper, verified to identify `process-manager-helper` and match the
+installed helper byte-for-byte before using the exact no-argument sudoers
+rule), and stress checks are explicit opt-ins; required gates fail on missing or mismatched environments rather than
 skipping. Live capture also requires the helper package installed with its
 sudoers rule and Docker environment variables for container-scope evidence.
 `PM_TEST_HOST`, `PM_TEST_DOCKER_MODE`, `PM_TEST_DOCKER_HOST`, `PM_TEST_HELPER`,
@@ -869,7 +895,10 @@ sudoers rule and Docker environment variables for container-scope evidence.
 `go test ./...` and `scripts/acceptance.sh` fixture mode never invoke live
 action mutations, require sudo, Docker mutations, or root setup; Docker
 container restart checks run only under `PM_TEST_DOCKER_MODE` and
-`PM_TEST_DOCKER_HOST` with an explicit Unix socket.
+`PM_TEST_DOCKER_HOST` with an explicit Unix socket. In standard Docker mode
+the helper action gate does not require the unprivileged operator to read
+root-owned container netns/cgroup procfs entries; the root helper resolves and
+pins those fields at action-scope open.
 
 Release reporting and CI (Phase 7 Task 21):
 

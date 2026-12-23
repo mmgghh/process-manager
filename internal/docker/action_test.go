@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -926,4 +927,225 @@ func TestDockerActionClientDoesNotCacheAcrossTargets(t *testing.T) {
 	if after := len(log.snapshot()); after != before {
 		t.Fatalf("invalid target IDs reached engine: %d new requests", after-before)
 	}
+}
+
+func dockerActionInspectJSONWithoutProcFields(id, status string, running bool, pid int, startedAt string) string {
+	return `{"Id":` + strconv.Quote(id) +
+		`,"Name":"/action-test","Image":"sha256:action"` +
+		`,"State":{"Status":` + strconv.Quote(status) +
+		`,"Running":` + strconv.FormatBool(running) +
+		`,"Pid":` + strconv.Itoa(pid) +
+		`,"StartedAt":` + strconv.Quote(startedAt) + `}` +
+		`,"Config":{"Image":"action:test","Labels":{}}` +
+		`,"HostConfig":{"NetworkMode":"bridge"}` +
+		`,"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/action","Ports":{}}` +
+		`,"RestartCount":0}`
+}
+
+func writeDockerActionProcFixture(t *testing.T, procRoot, cgroupRoot string, pid int) (uint64, uint64) {
+	t.Helper()
+	pidDir := filepath.Join(procRoot, strconv.Itoa(pid))
+	if err := os.MkdirAll(filepath.Join(pidDir, "ns"), 0o755); err != nil {
+		t.Fatalf("mkdir proc fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "status"), []byte("Name:\taction\nNSpid:\t"+strconv.Itoa(pid)+"\t17\n"), 0o644); err != nil {
+		t.Fatalf("write proc status fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "cgroup"), []byte("0::/user.slice/docker-action.scope\n"), 0o644); err != nil {
+		t.Fatalf("write proc cgroup fixture: %v", err)
+	}
+	cgDir := filepath.Join(cgroupRoot, "user.slice", "docker-action.scope")
+	if err := os.MkdirAll(cgDir, 0o755); err != nil {
+		t.Fatalf("mkdir cgroup fixture: %v", err)
+	}
+	nsFile := filepath.Join(pidDir, "ns", "net")
+	if err := os.WriteFile(nsFile, []byte("netns"), 0o644); err != nil {
+		t.Fatalf("write proc netns fixture: %v", err)
+	}
+	cgInfo, err := os.Stat(cgDir)
+	if err != nil {
+		t.Fatalf("stat cgroup fixture: %v", err)
+	}
+	nsInfo, err := os.Stat(nsFile)
+	if err != nil {
+		t.Fatalf("stat netns fixture: %v", err)
+	}
+	wantCG := uint64(cgInfo.Sys().(*syscall.Stat_t).Ino)
+	wantNS := uint64(nsInfo.Sys().(*syscall.Stat_t).Ino)
+	if wantCG == 0 || wantNS == 0 {
+		t.Fatal("proc fixture inodes unavailable")
+	}
+	return wantCG, wantNS
+}
+
+func TestDockerRestartEnrichesInspectFromProcfs(t *testing.T) {
+	procRoot := t.TempDir()
+	cgroupRoot := t.TempDir()
+	wantCG, wantNS := writeDockerActionProcFixture(t, procRoot, cgroupRoot, 4321)
+	oldInspect := []byte(dockerActionInspectJSONWithoutProcFields(nginxID, "running", true, 4321, "2026-12-23T01:02:03.456789Z"))
+	newInspect := []byte(dockerActionInspectJSONWithoutProcFields(nginxID, "running", true, 5432, dockerActionNewStartedText))
+
+	run := func(t *testing.T, target model.ContainerTarget) (RestartObservation, int) {
+		t.Helper()
+		socket := filepath.Join(t.TempDir(), "docker.sock")
+		var mu sync.Mutex
+		posted := false
+		posts := 0
+		server := startFakeDocker(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/version":
+				writeFixture(t, w, "version.json")
+			case r.Method == http.MethodGet && r.URL.Path == "/v1.47/containers/"+nginxID+"/json":
+				mu.Lock()
+				body := oldInspect
+				if posted {
+					body = newInspect
+				}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1.47/containers/"+nginxID+"/restart":
+				mu.Lock()
+				posted = true
+				posts++
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		opts := dockerActionOptions()
+		opts.ProcRoot = procRoot
+		opts.CgroupRoot = cgroupRoot
+		restarter := newActionRestarterWithOptions(engineForSocket(socket), opts)
+		target.EngineSocket = socket
+		obs := restarter.RestartContainer(context.Background(), target)
+		mu.Lock()
+		postCount := posts
+		mu.Unlock()
+		return obs, postCount
+	}
+
+	t.Run("missing inspect fields resolved from procfs before POST", func(t *testing.T) {
+		target := dockerActionTarget(t, "/unused")
+		target.CgroupID = wantCG
+		target.NetNSInode = wantNS
+		obs, posts := run(t, target)
+		if obs.State != model.Measured || !obs.Accepted || obs.HostPID != 5432 {
+			t.Fatalf("observation = %+v, want measured accepted replacement", obs)
+		}
+		if posts != 1 {
+			t.Fatalf("POST count = %d, want 1", posts)
+		}
+	})
+
+	t.Run("provided cgroup mismatch rejected before POST", func(t *testing.T) {
+		target := dockerActionTarget(t, "/unused")
+		target.CgroupID = wantCG + 1
+		target.NetNSInode = wantNS
+		obs, posts := run(t, target)
+		if obs.State != model.Denied || obs.Accepted || obs.Reason != "container cgroup mismatch" {
+			t.Fatalf("observation = %+v, want denied cgroup mismatch", obs)
+		}
+		if posts != 0 {
+			t.Fatalf("POST count = %d, want 0", posts)
+		}
+	})
+
+	t.Run("missing procfs identity fails concretely", func(t *testing.T) {
+		target := dockerActionTarget(t, "/unused")
+		target.CgroupID = wantCG
+		target.NetNSInode = wantNS
+		emptyProc := t.TempDir()
+		socket := filepath.Join(t.TempDir(), "docker.sock")
+		server := startFakeDocker(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/version":
+				writeFixture(t, w, "version.json")
+			case "/v1.47/containers/" + nginxID + "/json":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(oldInspect)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		opts := dockerActionOptions()
+		opts.ProcRoot = emptyProc
+		opts.CgroupRoot = cgroupRoot
+		target.EngineSocket = socket
+		obs := newActionRestarterWithOptions(engineForSocket(socket), opts).RestartContainer(context.Background(), target)
+		if obs.State != model.Incomplete || obs.Accepted || obs.Reason != "container cgroup unavailable" {
+			t.Fatalf("observation = %+v, want incomplete cgroup unavailable", obs)
+		}
+	})
+}
+
+func TestDockerRestartPOSTOutlivesGETCallTimeout(t *testing.T) {
+	oldInspect := dockerActionFixture(t, "inspect_nginx.json")
+	newInspect := []byte(dockerActionInspectJSON(nginxID, "running", true, 5432, dockerActionNewStartedText, 98765, 4026532628))
+
+	t.Run("delayed POST response within restart grace is accepted", func(t *testing.T) {
+		socket := filepath.Join(t.TempDir(), "docker.sock")
+		var mu sync.Mutex
+		posted := false
+		server := startFakeDocker(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/version":
+				writeFixture(t, w, "version.json")
+			case r.Method == http.MethodGet && r.URL.Path == "/v1.47/containers/"+nginxID+"/json":
+				mu.Lock()
+				body := oldInspect
+				if posted {
+					body = newInspect
+				}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(body)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1.47/containers/"+nginxID+"/restart":
+				time.Sleep(250 * time.Millisecond)
+				mu.Lock()
+				posted = true
+				mu.Unlock()
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+		opts := dockerActionOptions()
+		opts.CallTimeout = 80 * time.Millisecond
+		opts.ObserveTimeout = time.Second
+		restarter := newActionRestarterWithOptions(engineForSocket(socket), opts)
+		obs := restarter.RestartContainer(context.Background(), dockerActionTarget(t, socket))
+		if obs.State != model.Measured || !obs.Accepted || obs.HostPID != 5432 || !obs.StartedAt.Equal(dockerActionTime(t, dockerActionNewStartedText)) {
+			t.Fatalf("observation = %+v, want measured accepted despite delayed POST", obs)
+		}
+	})
+
+	t.Run("delayed GET still bounded by call timeout", func(t *testing.T) {
+		socket := filepath.Join(t.TempDir(), "docker.sock")
+		release := make(chan struct{})
+		server := startFakeDocker(t, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/version" {
+				<-release
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer server.Close()
+		defer close(release)
+		opts := dockerActionOptions()
+		opts.CallTimeout = 80 * time.Millisecond
+		restarter := newActionRestarterWithOptions(engineForSocket(socket), opts)
+		start := time.Now()
+		obs := restarter.RestartContainer(context.Background(), dockerActionTarget(t, socket))
+		if time.Since(start) > 2*time.Second {
+			t.Fatalf("delayed GET took %v, want bounded by call timeout", time.Since(start))
+		}
+		if obs.Accepted || obs.State != model.Unavailable || obs.Reason != "engine request timed out" {
+			t.Fatalf("observation = %+v, want typed GET timeout rejection", obs)
+		}
+	})
 }
