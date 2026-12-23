@@ -20,6 +20,7 @@ func plannerProcess(uid uint32) *model.Process {
 	return &model.Process{
 		ID:       testProcess(testPID, testStartTick),
 		UID:      uid,
+		UIDInfo:  model.Reading[uint32]{Value: uid, State: model.Measured},
 		Name:     "worker",
 		State:    model.ProcessRunning,
 		RowState: model.Measured,
@@ -178,6 +179,108 @@ func TestPlanRejectsExitedStaleAndZombieProcess(t *testing.T) {
 			}
 			if _, ok := findUnavailable(plan, model.ActionRestartUnmanaged); !ok {
 				t.Fatalf("unmanaged restart missing from unavailable actions: %+v", plan)
+			}
+			assertSafeReasons(t, plan)
+		})
+	}
+}
+
+func TestPlanIncompleteProcessRow(t *testing.T) {
+	t.Run("other uid with measured uid info offers helper signal", func(t *testing.T) {
+		process := plannerProcess(plannerOtherUID)
+		process.RowState = model.Incomplete
+		process.Reason = "exe denied"
+		plan := action.BuildPlan(action.PlanInput{
+			OperatorUID: plannerUID,
+			Process:     process,
+		})
+		item, ok := findPlanItem(plan, model.ActionSignalProcess)
+		if !ok {
+			t.Fatalf("incomplete process with measured uid missing signal item: %+v", plan)
+		}
+		if item.Elevation != model.ActionElevationHelper {
+			t.Fatalf("signal elevation = %q, want helper", item.Elevation)
+		}
+		if _, ok := findUnavailable(plan, model.ActionSignalProcess); ok {
+			t.Fatalf("signal unexpectedly unavailable: %+v", plan.Unavailable)
+		}
+		assertSafeReasons(t, plan)
+	})
+	t.Run("same uid with measured uid info offers local signal and unmanaged", func(t *testing.T) {
+		process := plannerProcess(plannerUID)
+		process.RowState = model.Incomplete
+		process.Reason = "thread count unavailable"
+		plan := action.BuildPlan(action.PlanInput{
+			OperatorUID: plannerUID,
+			Process:     process,
+		})
+		signal, ok := findPlanItem(plan, model.ActionSignalProcess)
+		if !ok || signal.Elevation != model.ActionElevationLocal {
+			t.Fatalf("signal item = %+v, present=%v; want local", signal, ok)
+		}
+		unmanaged, ok := findPlanItem(plan, model.ActionRestartUnmanaged)
+		if !ok || unmanaged.Elevation != model.ActionElevationLocal {
+			t.Fatalf("unmanaged item = %+v, present=%v; want local", unmanaged, ok)
+		}
+		assertSafeReasons(t, plan)
+	})
+	cases := []struct {
+		name       string
+		mutate     func(*model.Process)
+		wantReason string
+	}{
+		{
+			name: "denied uid info stays unavailable",
+			mutate: func(p *model.Process) {
+				p.UIDInfo = model.Reading[uint32]{State: model.Denied, Reason: "permission denied"}
+			},
+			wantReason: "effective uid unavailable",
+		},
+		{
+			name: "missing uid info stays unavailable",
+			mutate: func(p *model.Process) {
+				p.UIDInfo = model.Reading[uint32]{State: model.Incomplete, Reason: "uid missing"}
+			},
+			wantReason: "effective uid unavailable",
+		},
+		{
+			name: "invalid process identity stays unavailable",
+			mutate: func(p *model.Process) {
+				p.ID = model.ProcessID{}
+			},
+			wantReason: "invalid process identity",
+		},
+		{
+			name: "zombie state stays unavailable",
+			mutate: func(p *model.Process) {
+				p.State = model.ProcessZombie
+			},
+			wantReason: "zombie process",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			process := plannerProcess(plannerUID)
+			process.RowState = model.Incomplete
+			process.Reason = "exe denied"
+			tc.mutate(process)
+			plan := action.BuildPlan(action.PlanInput{
+				OperatorUID: plannerUID,
+				Process:     process,
+			})
+			if len(plan.Items) != 0 {
+				t.Fatalf("plan offers actions for unusable incomplete process: %+v", plan.Items)
+			}
+			signal, ok := findUnavailable(plan, model.ActionSignalProcess)
+			if !ok {
+				t.Fatalf("signal missing from unavailable actions: %+v", plan)
+			}
+			if signal.Reason != tc.wantReason {
+				t.Fatalf("signal reason = %q, want %q", signal.Reason, tc.wantReason)
+			}
+			unmanaged, ok := findUnavailable(plan, model.ActionRestartUnmanaged)
+			if !ok || unmanaged.Reason != tc.wantReason {
+				t.Fatalf("unmanaged unavailable = %+v, present=%v; want %q", unmanaged, ok, tc.wantReason)
 			}
 			assertSafeReasons(t, plan)
 		})

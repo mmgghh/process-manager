@@ -119,15 +119,17 @@ func processCurrent(p *model.Process) (bool, string) {
 	if p == nil {
 		return false, "process unavailable"
 	}
-	if p.RowState != model.Measured {
-		switch p.RowState {
-		case model.Exited:
-			return false, "process exited"
-		case model.Stale:
-			return false, "process state stale"
-		default:
-			return false, "process state unavailable"
-		}
+	switch p.RowState {
+	case model.Measured, model.Incomplete:
+	case model.Exited:
+		return false, "process exited"
+	case model.Stale:
+		return false, "process state stale"
+	default:
+		return false, "process state unavailable"
+	}
+	if p.UIDInfo.State != model.Measured {
+		return false, "effective uid unavailable"
 	}
 	switch p.State {
 	case model.ProcessZombie:
