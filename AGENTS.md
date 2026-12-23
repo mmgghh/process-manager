@@ -24,6 +24,7 @@ Run from the repository root. Go 1.26+ is required; default commands must work a
 - Definition of done for implementation tasks: add failing tests first, verify the focused failure, implement minimally, then rerun focused tests, the default suite, relevant `-race` tests, and clean `gofmt`/`vet` before handoff.
 
 ## Conventions and invariants
+- Suggestions to improve AGENTS.md are always welcome.
 - `debian-process-inspector-implementation-plan.md` is authoritative for current stack, architecture, contracts, task order, and release gates. The draft remains normative for scope R1–R13, field semantics, AT01–AT20, and later-release design; its "Proposed stack", "Planned components", and "Implementation tasks" are superseded.
 - v1 is strictly read-only: no signals/stop/restart, ptrace attach, writes to inspected processes, Docker mutations, or packet-payload capture.
 - Every collector returns a value plus typed state/reason (`Measured`, `Waiting`, `Stale`, `Denied`, `Unavailable`, `Exited`, `Incomplete`). A zero/empty result never represents missing, denied, stale, or failed data. `ProcessID{BootID, PID, StartTicks}` is the continuity key; stale process/view/generation results must never update current rows.
