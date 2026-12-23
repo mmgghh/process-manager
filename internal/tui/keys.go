@@ -115,3 +115,26 @@ type PauseEffect struct {
 }
 
 func (PauseEffect) isEffect() {}
+
+// SessionRefreshEffect requests an asynchronous restricted-data refresh for
+// the active helper session generation.
+type SessionRefreshEffect struct {
+	Generation uint64
+}
+
+func (SessionRefreshEffect) isEffect() {}
+
+// HeartbeatEffect requests a helper session ping for the generation.
+type HeartbeatEffect struct {
+	Generation uint64
+}
+
+func (HeartbeatEffect) isEffect() {}
+
+// CaptureStartEffect tells the runtime to forward events from the capture
+// stream started for this capture generation.
+type CaptureStartEffect struct {
+	Generation uint64
+}
+
+func (CaptureStartEffect) isEffect() {}

@@ -16,6 +16,8 @@ import (
 	"github.com/mmgghh/process-manager/internal/procfs"
 )
 
+const captureSessionGrace = 20 * time.Second
+
 type captureRun struct {
 	cancel      context.CancelFunc
 	mu          sync.Mutex
@@ -368,7 +370,10 @@ func (s *session) handleCaptureStart(ctx context.Context, params json.RawMessage
 	}
 	s.mu.Unlock()
 
-	capCtx, cancel := context.WithTimeout(s.baseCtx, normalized.Duration)
+	// The provider enforces the active duration timer after attach; this
+	// helper-side deadline is a bounded backstop that includes startup and
+	// teardown grace.
+	capCtx, cancel := context.WithTimeout(s.baseCtx, normalized.Duration+captureSessionGrace)
 	events, cerr := provider.Capture(capCtx, normalized)
 	if cerr != nil {
 		cancel()

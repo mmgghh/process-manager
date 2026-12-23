@@ -47,6 +47,9 @@ func RunCLI(ctx context.Context, args []string, euid int, stdin io.Reader, stdou
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if deps.CaptureProvider == nil {
+		deps.CaptureProvider = NewCaptureProvider(deps)
+	}
 	conn := newStdioConn(stdin, stdout)
 	if err := Serve(ctx, conn, deps); err != nil {
 		if errors.Is(err, access.ErrProtocolVersion) {

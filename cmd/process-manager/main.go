@@ -11,6 +11,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/buildinfo"
 	"github.com/mmgghh/process-manager/internal/collector"
 	"github.com/mmgghh/process-manager/internal/docker"
@@ -67,7 +68,8 @@ func run(args []string, stdin, stdout, stderr *os.File) int {
 		Dump:       sockets.Dump,
 		Containers: dockerPoller(os.Getuid(), os.Getenv("DOCKER_HOST")),
 	})
-	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Network: network, Reader: reader, Resolver: resolver}); err != nil {
+	launcher := access.NewSudoLauncher(nil)
+	if err := tui.Run(ctx, screen, tui.Deps{Source: reader, Network: network, Reader: reader, Resolver: resolver, Launcher: launcher}); err != nil {
 		fmt.Fprintln(stderr, "process-manager: terminal session ended with an error")
 		return 1
 	}

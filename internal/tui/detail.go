@@ -139,6 +139,7 @@ func displayProcName(p model.Process) string {
 
 func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process) {
 	theme := a.theme
+	detail, haveDetail := a.effectiveDetail()
 	line := 0
 	draw := func(text string, style Style, maxLines int) {
 		if line >= h {
@@ -162,8 +163,8 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 			stateText += " · " + label
 		}
 	}
-	if a.detailLoaded && a.detailID == a.selected && a.detail.State != model.Measured {
-		label := AbsentLabel(a.detail.State, a.detail.Reason)
+	if haveDetail && detail.State != model.Measured {
+		label := AbsentLabel(detail.State, detail.Reason)
 		if open := strings.Index(label, " ("); open > 0 && strings.HasSuffix(label, ")") {
 			label = label[:open] + ": " + label[open+2:len(label)-1]
 		}
@@ -172,10 +173,19 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 		}
 	}
 	stateStyle := theme.Text
-	if proc.RowState == model.Exited || proc.RowState == model.Denied || a.detail.State == model.Denied {
+	if proc.RowState == model.Exited || proc.RowState == model.Denied || (haveDetail && detail.State == model.Denied) {
 		stateStyle = theme.Warning
 	}
 	draw(stateText, stateStyle, 2)
+	if a.launcher != nil {
+		if a.SessionActive() {
+			draw(" "+a.sessionBadge(), theme.Label, 2)
+		} else if a.sessionReason != "" {
+			draw(" Restricted — press a ("+a.sessionReason+")", theme.Warning, 2)
+		} else {
+			draw(" Restricted — press a · helper approval needed for restricted details, threads, sockets, proxy, and container data", theme.Warning, 2)
+		}
+	}
 
 	// RSS
 	rssText := " RSS "
@@ -186,7 +196,13 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 	}
 	// PSS
 	var pssText string
-	if a.detailLoaded && a.detailID == a.selected {
+	if haveDetail {
+		if detail.PSS.State == model.Measured {
+			pssText = " PSS " + FormatBytes(detail.PSS.Value)
+		} else {
+			pssText = " PSS " + AbsentLabel(detail.PSS.State, detail.PSS.Reason)
+		}
+	} else if a.detailLoaded && a.detailID == a.selected {
 		if a.detail.PSS.State == model.Measured {
 			pssText = " PSS " + FormatBytes(a.detail.PSS.Value)
 		} else {
@@ -204,15 +220,24 @@ func (a *App) renderOverviewTab(dst *Surface, x, y, w, h int, proc model.Process
 		swapText += AbsentLabel(proc.Swap.State, proc.Swap.Reason)
 	}
 	pssSwapText := " PSSSwap loading..."
-	if a.detailLoaded && a.detailID == a.selected {
+	smapsText := " SmapsSwap loading..."
+	if haveDetail {
+		if detail.PSSSwap.State == model.Measured {
+			pssSwapText = " PSSSwap " + FormatBytes(detail.PSSSwap.Value)
+		} else {
+			pssSwapText = " PSSSwap " + AbsentLabel(detail.PSSSwap.State, detail.PSSSwap.Reason)
+		}
+		if detail.SmapsSwap.State == model.Measured {
+			smapsText = " SmapsSwap " + FormatBytes(detail.SmapsSwap.Value)
+		} else {
+			smapsText = " SmapsSwap " + AbsentLabel(detail.SmapsSwap.State, detail.SmapsSwap.Reason)
+		}
+	} else if a.detailLoaded && a.detailID == a.selected {
 		if a.detail.PSSSwap.State == model.Measured {
 			pssSwapText = " PSSSwap " + FormatBytes(a.detail.PSSSwap.Value)
 		} else {
 			pssSwapText = " PSSSwap " + AbsentLabel(a.detail.PSSSwap.State, a.detail.PSSSwap.Reason)
 		}
-	}
-	smapsText := " SmapsSwap loading..."
-	if a.detailLoaded && a.detailID == a.selected {
 		if a.detail.SmapsSwap.State == model.Measured {
 			smapsText = " SmapsSwap " + FormatBytes(a.detail.SmapsSwap.Value)
 		} else {
@@ -446,12 +471,19 @@ func (a *App) renderThreadsTab(dst *Surface, x, y, w, h int, proc model.Process)
 	if h <= 0 {
 		return
 	}
-	if !a.threadsLoaded {
-		dst.PutText(x, y, w, " Threads loading...", a.theme.Muted)
+	threads, okThreads := a.effectiveThreads()
+	if !okThreads {
+		msg := " Threads loading..."
+		if a.launcher != nil && !a.SessionActive() {
+			msg = " Threads · Restricted — press a (helper approval needed)"
+		}
+		dst.PutText(x, y, w, msg, a.theme.Muted)
 		return
 	}
-	threads := a.threads
 	title := fmt.Sprintf(" Threads · %d · %d threads", proc.ID.PID, len(threads.Threads))
+	if a.launcher != nil && !a.SessionActive() {
+		title += " · Restricted — press a"
+	}
 	if threads.Truncated {
 		title += " · truncated"
 	}
@@ -544,6 +576,9 @@ func (a *App) renderDockerTab(dst *Surface, x, y, w, h int, proc model.Process) 
 			used = 1
 		}
 		line += used
+	}
+	if a.launcher != nil && !a.SessionActive() {
+		draw(" Restricted — press a · helper approval needed for container names, labels, and mappings", theme.Warning, 2)
 	}
 	if !a.haveContainers {
 		draw("Docker: loading...", theme.Muted, 1)
@@ -663,7 +698,11 @@ func (a *App) renderDockerTab(dst *Surface, x, y, w, h int, proc model.Process) 
 			}
 			lineText := fmt.Sprintf("  %s:%d -> %d/%s", host, p.HostPort, p.ContainerPort, p.Transport)
 			if snap.Engine.Mode == model.DockerModeRootless {
-				lineText += " · rootless forwarder — Restricted: backend process restricted; helper not installed"
+				if a.launcher != nil {
+					lineText += " · rootless forwarder — Restricted — press a (helper approval required)"
+				} else {
+					lineText += " · rootless forwarder — Restricted: backend process restricted; helper not installed"
+				}
 			}
 			draw(lineText, theme.Text, 2)
 		}

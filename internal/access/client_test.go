@@ -254,16 +254,25 @@ func TestRequestIDCorrelationOutOfOrder(t *testing.T) {
 		if err != nil {
 			return
 		}
-		// Respond to the second request first.
+		// Respond to the second request first, always with the result that
+		// matches that request's method.
 		now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
-		r2, err := NewResultResponse(e2.ID, model.ProcessDetail{State: model.Measured, ObservedAt: now})
+		resultFor := func(e Envelope) any {
+			switch e.Method {
+			case MethodDetail:
+				return model.ProcessDetail{State: model.Measured, ObservedAt: now}
+			default:
+				return PingResult{Version: ProtocolVersion, HelperVersion: "fake"}
+			}
+		}
+		r2, err := NewResultResponse(e2.ID, resultFor(e2))
 		if err != nil {
 			return
 		}
 		if err := WriteResponse(serverConn, r2); err != nil {
 			return
 		}
-		r1, err := NewResultResponse(e1.ID, PingResult{Version: ProtocolVersion, HelperVersion: "fake"})
+		r1, err := NewResultResponse(e1.ID, resultFor(e1))
 		if err != nil {
 			return
 		}

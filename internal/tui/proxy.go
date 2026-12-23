@@ -13,7 +13,9 @@ import (
 
 func (a *App) refreshProxyEvidence() {
 	settings := []model.ProxySetting(nil)
-	if a.haveProxyEnv && a.proxyEnvFor == a.selected {
+	if a.helperValid() && a.helperProxy != nil && (a.helperProxyTarget.IsZero() || a.helperProxyTarget == a.selected) {
+		settings = a.helperProxy.Settings
+	} else if a.haveProxyEnv && a.proxyEnvFor == a.selected {
 		settings = a.proxyEnv.Settings
 	}
 	snap := a.sockets
@@ -136,13 +138,13 @@ func (a *App) renderProxyTab(dst *Surface, x, y, w, h int, proc model.Process) {
 	// before display so credentials never reach the screen.
 	launchStyle := theme.Label
 	draw("Launch settings (process environment)", launchStyle, 1)
-	if a.haveProxyEnv && a.proxyEnvFor == proc.ID {
-		if a.proxyEnv.State == model.Denied || a.proxyEnv.State == model.Unavailable || a.proxyEnv.State == model.Stale || a.proxyEnv.State == model.Incomplete {
-			draw("  "+restrictedStateLabel(a.proxyEnv.State, a.proxyEnv.Reason), theme.Warning, 2)
+	if env, haveEnv := a.effectiveProxyEnv(proc); haveEnv {
+		if env.State == model.Denied || env.State == model.Unavailable || env.State == model.Stale || env.State == model.Incomplete {
+			draw("  "+restrictedStateLabel(env.State, env.Reason), theme.Warning, 2)
 		}
-		settings := proxy.SanitizeSettings(a.proxyEnv.Settings)
+		settings := proxy.SanitizeSettings(env.Settings)
 		if len(settings) == 0 {
-			if a.proxyEnv.State == model.Measured {
+			if env.State == model.Measured {
 				draw("  none visible", theme.Muted, 1)
 			}
 		} else {
@@ -158,6 +160,9 @@ func (a *App) renderProxyTab(dst *Surface, x, y, w, h int, proc model.Process) {
 		}
 	} else {
 		draw("  loading...", theme.Muted, 1)
+	}
+	if a.launcher != nil && !a.SessionActive() {
+		draw(" Restricted — press a (helper approval needed for proxy environment)", theme.Warning, 2)
 	}
 
 	// Observed endpoint connections are distinct from launch configuration.

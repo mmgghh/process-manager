@@ -35,6 +35,11 @@ type portRow struct {
 }
 
 func (a *App) socketOwnersFor(sock model.Socket) []model.ProcessID {
+	if a.helperValid() && a.helperOwners != nil {
+		if list, ok := a.helperOwners[sock.ID]; ok {
+			return append([]model.ProcessID(nil), list...)
+		}
+	}
 	if a.socketOwners != nil {
 		list := a.socketOwners[sock.ID]
 		return append([]model.ProcessID(nil), list...)
@@ -64,8 +69,9 @@ func (a *App) rateForSocket(sock model.Socket) (model.SocketRate, bool) {
 }
 
 func (a *App) rebuildPortRows() {
-	rows := make([]portRow, 0, len(a.sockets.Sockets))
-	for _, sock := range a.sockets.Sockets {
+	snapshot := a.effectiveSocketSnapshot()
+	rows := make([]portRow, 0, len(snapshot.Sockets))
+	for _, sock := range snapshot.Sockets {
 		row := portRow{
 			socket:   sock,
 			owners:   a.socketOwnersFor(sock),
@@ -418,6 +424,9 @@ func (a *App) VisibleSocketIDs() []model.SocketID { return a.visibleSocketIDs() 
 func (a *App) SelectSocket(id model.SocketID) bool {
 	for _, row := range a.portRows {
 		if row.socket.ID == id {
+			if a.hasSelectedSocket && a.selectedSocket != id {
+				a.noteViewChange("selection changed")
+			}
 			a.selectedSocket = id
 			a.hasSelectedSocket = true
 			a.socketPos = -1
@@ -469,6 +478,9 @@ func (a *App) selectPortPos(pos int) []Effect {
 	a.socketPos = pos
 	if a.hasSelectedSocket && id == a.selectedSocket {
 		return nil
+	}
+	if a.hasSelectedSocket {
+		a.noteViewChange("selection changed")
 	}
 	a.selectedSocket = id
 	a.hasSelectedSocket = true
@@ -931,7 +943,13 @@ func (a *App) renderPortsDetail(dst *Surface, x, y, w, h int) {
 	}
 	draw(fmt.Sprintf("Protocol %s · Family %s (%s)", proto, fam, familyText), theme.Text, 1)
 	if a.sockets.State != model.Measured {
-		draw(a.socketStateLabel(), theme.Warning, 2)
+		label := a.socketStateLabel()
+		if a.launcher != nil && !a.SessionActive() {
+			label += " — Restricted — press a"
+		}
+		draw(label, theme.Warning, 2)
+	} else if a.launcher != nil && !a.SessionActive() {
+		draw(" Restricted — press a · helper approval needed for restricted ownership/container data", theme.Warning, 2)
 	}
 
 	if len(row.owners) == 0 {
@@ -1022,10 +1040,18 @@ func (a *App) renderPortsDetail(dst *Surface, x, y, w, h int) {
 			draw(fmt.Sprintf("Binding: %s (%s) · %s -> %d/%s", name, shortContainerID(b.ContainerID), hostBinding, b.ContainerPort, b.Local.Transport), style, 3)
 			switch b.Attribution {
 			case model.AttributionRootlessForwarder:
-				draw("  Backend: Restricted — helper not installed", theme.Warning, 1)
+				if a.launcher != nil {
+					draw("  Backend: Restricted — press a (helper approval required)", theme.Warning, 1)
+				} else {
+					draw("  Backend: Restricted — helper not installed", theme.Warning, 1)
+				}
 				draw("  rootless forwarder; backend process restricted", theme.Warning, 2)
 			case model.AttributionRestricted:
-				draw("  Backend: Restricted — helper not installed", theme.Warning, 1)
+				if a.launcher != nil {
+					draw("  Backend: Restricted — press a (helper approval required)", theme.Warning, 1)
+				} else {
+					draw("  Backend: Restricted — helper not installed", theme.Warning, 1)
+				}
 			case model.AttributionHostNetwork:
 				if b.State == model.Unavailable {
 					draw("  Backend: Restricted — rootless host network", theme.Warning, 1)
@@ -1090,7 +1116,8 @@ func stateTextForBinding(b model.PortBinding) string {
 
 func (a *App) processSocketRows(proc model.Process) []portRow {
 	var rows []portRow
-	for _, sock := range a.sockets.Sockets {
+	snapshot := a.effectiveSocketSnapshot()
+	for _, sock := range snapshot.Sockets {
 		owners := a.socketOwnersFor(sock)
 		if !containsProcessID(owners, proc.ID) {
 			continue
@@ -1126,6 +1153,9 @@ func (a *App) renderSocketsTab(dst *Surface, x, y, w, h int, proc model.Process)
 	title := fmt.Sprintf("Sockets · PID %d · %d sockets", proc.ID.PID, len(rows))
 	if a.haveSockets && a.sockets.State != model.Measured {
 		title += " · " + a.sockets.State.String()
+	}
+	if a.launcher != nil && !a.SessionActive() {
+		title += " · Restricted — press a"
 	}
 	dst.PutText(x, y, w, " "+title, a.theme.Label)
 	if h <= 1 {

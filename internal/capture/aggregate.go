@@ -47,6 +47,8 @@ type Aggregator struct {
 	flows        map[FlowKey]*Flow
 	coverage     Coverage
 	observations uint64
+	maxFlows     int
+	flowLimited  bool
 }
 
 // NewAggregator creates an empty Aggregator.
@@ -55,6 +57,23 @@ func NewAggregator() *Aggregator {
 		seen:  make(map[observationKey]struct{}),
 		flows: make(map[FlowKey]*Flow),
 	}
+}
+
+// NewLimitedAggregator creates an Aggregator that retains at most maxFlows
+// distinct flow keys. Once the limit is reached, new flows are refused and
+// FlowLimitReached reports true instead of growing memory without bound.
+func NewLimitedAggregator(maxFlows int) *Aggregator {
+	a := NewAggregator()
+	a.maxFlows = maxFlows
+	return a
+}
+
+// FlowLimitReached reports whether a new flow was refused because maxFlows
+// was reached.
+func (a *Aggregator) FlowLimitReached() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.flowLimited
 }
 
 // Add records an observation. It returns false when the same flow
@@ -90,6 +109,11 @@ func (a *Aggregator) Add(obs Observation) bool {
 
 	flow, exists := a.flows[key]
 	if !exists {
+		if a.maxFlows > 0 && len(a.flows) >= a.maxFlows {
+			a.flowLimited = true
+			delete(a.seen, dedupe)
+			return false
+		}
 		a.flows[key] = &Flow{
 			FlowKey:      key,
 			FirstAt:      obs.At,

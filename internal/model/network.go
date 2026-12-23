@@ -3,6 +3,8 @@ package model
 import (
 	"fmt"
 	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -81,6 +83,72 @@ type SocketID struct {
 	Remote     netip.AddrPort
 	Inode      uint64
 	Cookie     uint64
+}
+
+// MarshalText encodes the socket identity as a stable map key for JSON wire
+// responses (OwnerMap).
+func (id SocketID) MarshalText() ([]byte, error) {
+	local, remote := "", ""
+	if id.Local.IsValid() {
+		local = id.Local.String()
+	}
+	if id.Remote.IsValid() {
+		remote = id.Remote.String()
+	}
+	text := fmt.Sprintf("%d|%d|%s|%s|%s|%d|%d",
+		id.NetNSInode, id.Family, id.Transport, local, remote, id.Inode, id.Cookie)
+	return []byte(text), nil
+}
+
+// UnmarshalText decodes a SocketID encoded by MarshalText.
+func (id *SocketID) UnmarshalText(text []byte) error {
+	parts := strings.Split(string(text), "|")
+	if len(parts) != 7 {
+		return fmt.Errorf("invalid socket id")
+	}
+	netns, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid socket id: %v", err)
+	}
+	family, err := strconv.ParseUint(parts[1], 10, 8)
+	if err != nil {
+		return fmt.Errorf("invalid socket id: %v", err)
+	}
+	transport := Transport(parts[2])
+	if !transport.Valid() {
+		return fmt.Errorf("invalid socket id")
+	}
+	var local, remote netip.AddrPort
+	if parts[3] != "" {
+		local, err = netip.ParseAddrPort(parts[3])
+		if err != nil {
+			return fmt.Errorf("invalid socket id")
+		}
+	}
+	if parts[4] != "" {
+		remote, err = netip.ParseAddrPort(parts[4])
+		if err != nil {
+			return fmt.Errorf("invalid socket id")
+		}
+	}
+	inode, err := strconv.ParseUint(parts[5], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid socket id")
+	}
+	cookie, err := strconv.ParseUint(parts[6], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid socket id")
+	}
+	*id = SocketID{
+		NetNSInode: netns,
+		Family:     AddressFamily(family),
+		Transport:  transport,
+		Local:      local,
+		Remote:     remote,
+		Inode:      inode,
+		Cookie:     cookie,
+	}
+	return nil
 }
 
 // Socket is one row in a socket snapshot.

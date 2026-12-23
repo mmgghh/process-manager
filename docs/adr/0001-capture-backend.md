@@ -280,3 +280,9 @@ sudo -n ./scripts/spike-capture/run.sh --out /tmp/pm-spike-results
 See `scripts/spike-capture/README.md` for scenarios, placeholders, output
 records, cleanup guarantees, and the measured summary. Generated results and
 captures are intentionally not committed.
+
+## 9. Phase 5B productization note (Tasks 15–16)
+
+- The embedded product script `internal/helper/bpftrace/capture.bt` extends the spike probe set with IPv6 TCP/UDP handling (`skc_v6_daddr`/`skc_v6_rcv_saddr`, `udpv6_sendmsg`, `udpv6_recvmsg`) and an explicit family field in the helper record grammar (IPv4 dotted or IPv6 32-hex). Remote address/port filtering is performed in Go on parsed numeric endpoints, never in the script.
+- Product capabilities still accept only `/usr/bin/bpftrace` `v0.23.2` under the root helper with the same BTF/cgroup v2/lockdown constraints; no `--unsafe`; numeric-only placeholder rendering; no user text in script or argv.
+- Default tests cover IPv6 parsing/aggregation, script text/argv sentinel isolation, drops/unsupported/out-of-scope, flow/record/output/line bounds, fake-backend lifecycle/cleanup, and target exit. Live IPv6 and real-helper capture validation remains an explicit Phase 7 opt-in release gate; this note does not claim a new live spike result.

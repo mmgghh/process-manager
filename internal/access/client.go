@@ -440,39 +440,46 @@ func (c *Client) Container(ctx context.Context) (model.ContainerSnapshot, error)
 // StartCapture starts one session-scoped metadata capture stream. The helper
 // always uses the session's pinned target; params carries filters only.
 func (c *Client) StartCapture(ctx context.Context, params CaptureParams) (<-chan capture.Event, error) {
+	_, events, err := c.StartCaptureInfo(ctx, params)
+	return events, err
+}
+
+// StartCaptureInfo starts a capture and returns the capabilities reported in
+// the start response before any stream event is consumed.
+func (c *Client) StartCaptureInfo(ctx context.Context, params CaptureParams) (CaptureStartResult, <-chan capture.Event, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return CaptureStartResult{}, nil, err
 	}
 	if err := ValidateCaptureParams(params); err != nil {
-		return nil, &RemoteError{Code: CodeInvalidParams, Message: "invalid capture parameters"}
+		return CaptureStartResult{}, nil, &RemoteError{Code: CodeInvalidParams, Message: "invalid capture parameters"}
 	}
 	id, call, sub, _, err := c.prepare(ctx, MethodCaptureStart, params, true)
 	if err != nil {
-		return nil, err
+		return CaptureStartResult{}, nil, err
 	}
 	select {
 	case res := <-call.ch:
 		if res.err != nil {
 			c.removeStream(id)
-			return nil, res.err
+			return CaptureStartResult{}, nil, res.err
 		}
 		if res.resp.Error != nil {
 			c.removeStream(id)
-			return nil, res.resp.Error
+			return CaptureStartResult{}, nil, res.resp.Error
 		}
 		var start CaptureStartResult
 		if err := DecodeResult(res.resp, &start); err != nil {
 			c.removeStream(id)
-			return nil, err
+			return CaptureStartResult{}, nil, err
 		}
-		return sub.ch, nil
+		return start, sub.ch, nil
 	case <-ctx.Done():
 		c.removePending(id, call)
 		c.removeStream(id)
-		return nil, ctx.Err()
+		return CaptureStartResult{}, nil, ctx.Err()
 	}
 }
 

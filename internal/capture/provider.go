@@ -97,6 +97,8 @@ type Coverage struct {
 	Unowned         uint64 `json:"unowned"`
 	Aggregated      uint64 `json:"aggregated"`
 	Dropped         uint64 `json:"dropped"`
+	Unsupported     uint64 `json:"unsupported,omitempty"`
+	OutOfScope      uint64 `json:"out_of_scope,omitempty"`
 }
 
 // CompletionReason is the terminal outcome of a capture stream.

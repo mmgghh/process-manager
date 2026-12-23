@@ -1,0 +1,450 @@
+// Fixed process-manager capture probe (bpftrace 0.23.2, Debian 13 / Linux 6.12).
+//
+// This file is embedded into the root-only helper and rendered only with
+// validated numeric literals. It never contains process names, command lines,
+// container labels, paths, or user-supplied addresses.
+//
+// Placeholders (all numeric, no user strings):
+//   __PID__            target PID (0 = no process filter)
+//   __CGROUP_ID__      target cgroup v2 ID (0 = no cgroup filter)
+//   __LOCAL_PORT__     target local port (0 = no local-port filter)
+//   __NETNS_INODE__    target network namespace inode (0 = no netns filter)
+//   __PROTO__          0 = TCP+UDP, 1 = TCP only, 2 = UDP only
+//
+// Output record grammar (stdout, line buffered):
+//   PM_READY|v1
+//   PM_EVT|v1|<nsecs>|<pid>|<proto>|<dir>|<family>|<local>|<lport>|<remote>|<rport>|<bytes>|<cgroup>|<netns>
+//   PM_UNSUP|v1|<nsecs>|<pid>|<proto>|<dir>|<bytes>|<cgroup>|<netns>|<family>
+//   Lost <N> events
+//
+// family is 4 or 6. IPv4 addresses are dotted quads; IPv6 addresses are 32
+// lowercase hexadecimal digits (network byte order, no punctuation).
+// Byte semantics: socket application bytes returned by the kernel calls
+// tcp_sendmsg/tcp_recvmsg/udpv6_sendmsg and friends; no payload is read or
+// emitted. Remote address and port filtering is applied by the helper on the
+// parsed numeric records (not in this script).
+
+BEGIN { printf("PM_READY|v1\n"); }
+
+// --- TCP send (IPv4 and IPv6 share tcp_sendmsg) ---
+kprobe:tcp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_send_sk[tid] = arg0;
+    }
+  }
+}
+kretprobe:tcp_sendmsg
+{
+  if (@tcp_send_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_send_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|sent|4|%s|%d|%s|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+          ntop($sk->__sk_common.skc_daddr), $rport,
+          $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else if ($sk->__sk_common.skc_family == 10) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|sent|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3]),
+          $rport, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|sent|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_send_sk[tid]);
+  }
+}
+
+// --- TCP receive ---
+kprobe:tcp_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_recv_sk[tid] = arg0;
+    }
+  }
+}
+kretprobe:tcp_recvmsg
+{
+  if (@tcp_recv_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_recv_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|recv|4|%s|%d|%s|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+          ntop($sk->__sk_common.skc_daddr), $rport,
+          $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else if ($sk->__sk_common.skc_family == 10) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|recv|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3]),
+          $rport, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_recv_sk[tid]);
+  }
+}
+
+// --- TCP splice receive (zero-copy applications such as rootless port forwarders) ---
+kprobe:tcp_splice_read
+{
+  $sk = (struct sock *)((struct socket *)arg0)->sk;
+  if (__PROTO__ == 0 || __PROTO__ == 1) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @tcp_splice_sk[tid] = (uint64)$sk;
+    }
+  }
+}
+kretprobe:tcp_splice_read
+{
+  if (@tcp_splice_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@tcp_splice_sk[tid];
+      if ($sk->__sk_common.skc_family == 2) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|recv|4|%s|%d|%s|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+          ntop($sk->__sk_common.skc_daddr), $rport,
+          $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else if ($sk->__sk_common.skc_family == 10) {
+        $rport = bswap($sk->__sk_common.skc_dport);
+        printf("PM_EVT|v1|%llu|%d|tcp|recv|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3]),
+          $rport, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|tcp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@tcp_splice_sk[tid]);
+  }
+}
+
+// --- UDP send (IPv4) ---
+kprobe:udp_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp_send_sk[tid] = arg0;
+      @udp_send_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udp_sendmsg
+{
+  if (@udp_send_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp_send_sk[tid];
+      $msg = (struct msghdr *)@udp_send_msg[tid];
+      $family = $sk->__sk_common.skc_family;
+      if ($family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name = (struct sockaddr_in *)$msg->msg_name;
+          if ($name->sin_family == 2) {
+            $raddr_raw = $name->sin_addr.s_addr;
+            $rport_raw = $name->sin_port;
+          }
+        }
+        printf("PM_EVT|v1|%llu|%d|udp|sent|4|%s|%d|%s|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+          ntop($raddr_raw), bswap($rport_raw),
+          $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else if ($family == 10) {
+        $r0 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0];
+        $r1 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1];
+        $r2 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2];
+        $r3 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3];
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name6 = (struct sockaddr_in6 *)$msg->msg_name;
+          if ($name6->sin6_family == 10) {
+            $r0 = $name6->sin6_addr.in6_u.u6_addr32[0];
+            $r1 = $name6->sin6_addr.in6_u.u6_addr32[1];
+            $r2 = $name6->sin6_addr.in6_u.u6_addr32[2];
+            $r3 = $name6->sin6_addr.in6_u.u6_addr32[3];
+            $rport_raw = $name6->sin6_port;
+          }
+        }
+        printf("PM_EVT|v1|%llu|%d|udp|sent|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($r0), bswap($r1), bswap($r2), bswap($r3),
+          bswap($rport_raw), $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|sent|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum, $family);
+      }
+    }
+    delete(@udp_send_sk[tid]);
+    delete(@udp_send_msg[tid]);
+  }
+}
+
+// --- UDP receive (IPv4) ---
+kprobe:udp_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp_recv_sk[tid] = arg0;
+      @udp_recv_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udp_recvmsg
+{
+  if (@udp_recv_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp_recv_sk[tid];
+      $msg = (struct msghdr *)@udp_recv_msg[tid];
+      $family = $sk->__sk_common.skc_family;
+      if ($family == 2) {
+        $raddr_raw = $sk->__sk_common.skc_daddr;
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name = (struct sockaddr_in *)$msg->msg_name;
+          if ($name->sin_family == 2) {
+            $raddr_raw = $name->sin_addr.s_addr;
+            $rport_raw = $name->sin_port;
+          }
+        }
+        printf("PM_EVT|v1|%llu|%d|udp|recv|4|%s|%d|%s|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          ntop($sk->__sk_common.skc_rcv_saddr), $sk->__sk_common.skc_num,
+          ntop($raddr_raw), bswap($rport_raw),
+          $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else if ($family == 10) {
+        $r0 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0];
+        $r1 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1];
+        $r2 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2];
+        $r3 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3];
+        $rport_raw = $sk->__sk_common.skc_dport;
+        if ($msg != 0 && $msg->msg_name != 0) {
+          $name6 = (struct sockaddr_in6 *)$msg->msg_name;
+          if ($name6->sin6_family == 10) {
+            $r0 = $name6->sin6_addr.in6_u.u6_addr32[0];
+            $r1 = $name6->sin6_addr.in6_u.u6_addr32[1];
+            $r2 = $name6->sin6_addr.in6_u.u6_addr32[2];
+            $r3 = $name6->sin6_addr.in6_u.u6_addr32[3];
+            $rport_raw = $name6->sin6_port;
+          }
+        }
+        printf("PM_EVT|v1|%llu|%d|udp|recv|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($r0), bswap($r1), bswap($r2), bswap($r3),
+          bswap($rport_raw), $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum, $family);
+      }
+    }
+    delete(@udp_recv_sk[tid]);
+    delete(@udp_recv_msg[tid]);
+  }
+}
+
+// --- UDPv6 send ---
+kprobe:udpv6_sendmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp6_send_sk[tid] = arg0;
+      @udp6_send_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udpv6_sendmsg
+{
+  if (@udp6_send_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp6_send_sk[tid];
+      $msg = (struct msghdr *)@udp6_send_msg[tid];
+      $r0 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0];
+      $r1 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1];
+      $r2 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2];
+      $r3 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3];
+      $rport_raw = $sk->__sk_common.skc_dport;
+      if ($msg != 0 && $msg->msg_name != 0) {
+        $name6 = (struct sockaddr_in6 *)$msg->msg_name;
+        if ($name6->sin6_family == 10) {
+          $r0 = $name6->sin6_addr.in6_u.u6_addr32[0];
+          $r1 = $name6->sin6_addr.in6_u.u6_addr32[1];
+          $r2 = $name6->sin6_addr.in6_u.u6_addr32[2];
+          $r3 = $name6->sin6_addr.in6_u.u6_addr32[3];
+          $rport_raw = $name6->sin6_port;
+        }
+      }
+      if ($sk->__sk_common.skc_family == 10) {
+        printf("PM_EVT|v1|%llu|%d|udp|sent|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($r0), bswap($r1), bswap($r2), bswap($r3),
+          bswap($rport_raw), $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|sent|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@udp6_send_sk[tid]);
+    delete(@udp6_send_msg[tid]);
+  }
+}
+
+// --- UDPv6 receive ---
+kprobe:udpv6_recvmsg
+{
+  $sk = (struct sock *)arg0;
+  if (__PROTO__ == 0 || __PROTO__ == 2) {
+    if ((__PID__ == 0 || pid == __PID__) &&
+        (__CGROUP_ID__ == 0 || cgroup == __CGROUP_ID__) &&
+        (__LOCAL_PORT__ == 0 || $sk->__sk_common.skc_num == __LOCAL_PORT__) &&
+        (__NETNS_INODE__ == 0 || $sk->__sk_common.skc_net.net->ns.inum == __NETNS_INODE__)) {
+      @udp6_recv_sk[tid] = arg0;
+      @udp6_recv_msg[tid] = arg1;
+    }
+  }
+}
+kretprobe:udpv6_recvmsg
+{
+  if (@udp6_recv_sk[tid] != 0) {
+    $ret = (int64)(int32)retval;
+    if ($ret > 0) {
+      $sk = (struct sock *)@udp6_recv_sk[tid];
+      $msg = (struct msghdr *)@udp6_recv_msg[tid];
+      $r0 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[0];
+      $r1 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[1];
+      $r2 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[2];
+      $r3 = $sk->__sk_common.skc_v6_daddr.in6_u.u6_addr32[3];
+      $rport_raw = $sk->__sk_common.skc_dport;
+      if ($msg != 0 && $msg->msg_name != 0) {
+        $name6 = (struct sockaddr_in6 *)$msg->msg_name;
+        if ($name6->sin6_family == 10) {
+          $r0 = $name6->sin6_addr.in6_u.u6_addr32[0];
+          $r1 = $name6->sin6_addr.in6_u.u6_addr32[1];
+          $r2 = $name6->sin6_addr.in6_u.u6_addr32[2];
+          $r3 = $name6->sin6_addr.in6_u.u6_addr32[3];
+          $rport_raw = $name6->sin6_port;
+        }
+      }
+      if ($sk->__sk_common.skc_family == 10) {
+        printf("PM_EVT|v1|%llu|%d|udp|recv|6|%08x%08x%08x%08x|%d|%08x%08x%08x%08x|%d|%lld|%llu|%u\n",
+          nsecs, pid,
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[0]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[1]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[2]),
+          bswap($sk->__sk_common.skc_v6_rcv_saddr.in6_u.u6_addr32[3]),
+          $sk->__sk_common.skc_num,
+          bswap($r0), bswap($r1), bswap($r2), bswap($r3),
+          bswap($rport_raw), $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum);
+      } else {
+        printf("PM_UNSUP|v1|%llu|%d|udp|recv|%lld|%llu|%u|%d\n",
+          nsecs, pid, $ret, cgroup, $sk->__sk_common.skc_net.net->ns.inum,
+          $sk->__sk_common.skc_family);
+      }
+    }
+    delete(@udp6_recv_sk[tid]);
+    delete(@udp6_recv_msg[tid]);
+  }
+}
+
+END
+{
+  clear(@tcp_send_sk);
+  clear(@tcp_recv_sk);
+  clear(@tcp_splice_sk);
+  clear(@udp_send_sk);
+  clear(@udp_send_msg);
+  clear(@udp_recv_sk);
+  clear(@udp_recv_msg);
+  clear(@udp6_send_sk);
+  clear(@udp6_send_msg);
+  clear(@udp6_recv_sk);
+  clear(@udp6_recv_msg);
+}

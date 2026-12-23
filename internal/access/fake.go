@@ -40,6 +40,13 @@ type FakeLauncher struct {
 	ScriptResults   map[string]any
 	ScriptFunc      func(ctx context.Context, method string, params json.RawMessage) (any, *RemoteError)
 	CaptureEvents   []capture.Event
+	// CaptureCapabilities overrides the capabilities reported by
+	// capture.start. When unavailable the fake emits a provider_unavailable
+	// summary rather than a successful empty capture.
+	CaptureCapabilities *capture.Capabilities
+	// CaptureHook drives a scripted capture stream. It runs while the capture
+	// is active and receives a stop channel closed by capture.stop/close.
+	CaptureHook func(ctx context.Context, params CaptureParams, emit func(capture.Event) bool, stop <-chan struct{})
 
 	mu       sync.Mutex
 	opens    int
@@ -431,6 +438,10 @@ func (s *fakeServer) handleCaptureStart(env Envelope) error {
 		Provider:  "fake",
 		ByteScope: capture.ByteScopeSocketAppBytes,
 	}
+	if s.launcher.CaptureCapabilities != nil {
+		caps = *s.launcher.CaptureCapabilities
+		caps.Reasons = append([]model.Reading[string](nil), caps.Reasons...)
+	}
 	s.mu.Lock()
 	if s.capture != nil {
 		s.mu.Unlock()
@@ -443,6 +454,49 @@ func (s *fakeServer) handleCaptureStart(env Envelope) error {
 	if err := s.writeResult(env.ID, CaptureStartResult{Capabilities: caps, Duration: normalizedDuration}); err != nil {
 		cap.stop()
 		return err
+	}
+	writeEvent := func(ev capture.Event) bool {
+		resp, err := NewEventResponse(env.ID, ev)
+		if err != nil {
+			return false
+		}
+		return s.write(resp) == nil
+	}
+	if !caps.Available {
+		msg := "capture provider unavailable"
+		if len(caps.Reasons) > 0 && caps.Reasons[0].Reason != "" {
+			msg = caps.Reasons[0].Reason
+		}
+		writeEvent(capture.Event{Summary: &capture.CaptureSummary{
+			Reason:    capture.ReasonProviderUnavailable,
+			Message:   msg,
+			Provider:  caps.Provider,
+			ByteScope: caps.ByteScope,
+			StartedAt: s.now(),
+			EndedAt:   s.now(),
+			Duration:  normalizedDuration,
+		}})
+		s.mu.Lock()
+		if s.capture == cap {
+			s.capture = nil
+		}
+		s.mu.Unlock()
+		close(cap.done)
+		return nil
+	}
+	if hook := s.launcher.CaptureHook; hook != nil {
+		go func() {
+			defer close(cap.done)
+			defer func() {
+				s.mu.Lock()
+				if s.capture == cap {
+					s.capture = nil
+				}
+				s.mu.Unlock()
+			}()
+			hook(context.Background(), params, writeEvent, cap.cancel)
+		}()
+		return nil
 	}
 	events := append([]capture.Event(nil), s.launcher.CaptureEvents...)
 	if len(events) == 0 || events[len(events)-1].Summary == nil {
@@ -469,21 +523,14 @@ func (s *fakeServer) handleCaptureStart(env Envelope) error {
 			case <-cap.cancel:
 				cancelled := capture.Event{Summary: &capture.CaptureSummary{
 					Reason:   capture.ReasonCancelled,
-					Provider: "fake",
+					Provider: caps.Provider,
 					Message:  "capture stopped",
 				}}
-				resp, err := NewEventResponse(env.ID, cancelled)
-				if err == nil {
-					_ = s.write(resp)
-				}
+				writeEvent(cancelled)
 				return
 			default:
 			}
-			resp, err := NewEventResponse(env.ID, ev)
-			if err != nil {
-				return
-			}
-			if err := s.write(resp); err != nil {
+			if !writeEvent(ev) {
 				return
 			}
 			if ev.Summary != nil {

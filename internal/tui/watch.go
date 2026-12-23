@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/gdamore/tcell/v3"
+	"github.com/mmgghh/process-manager/internal/access"
+	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/collector"
 	"github.com/mmgghh/process-manager/internal/procfs"
 	"github.com/mmgghh/process-manager/internal/systemd"
@@ -27,6 +29,8 @@ type Deps struct {
 	Hostname string
 	Theme    *Theme
 	Getenv   func(string) string
+	// Launcher opens optional approved helper scopes (sudo launcher in main).
+	Launcher access.Launcher
 }
 
 // Run initializes screen, runs the interactive event loop until q/Ctrl-C or
@@ -83,13 +87,23 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 	if h <= 0 {
 		h = 24
 	}
+	suspend := func() func() {
+		_ = screen.Suspend()
+		return func() {
+			_ = screen.Resume()
+			screen.Sync()
+		}
+	}
 	app := NewApp(AppOptions{
 		Width:    w,
 		Height:   h,
 		Theme:    theme,
 		Now:      nowFn,
 		Hostname: hostname,
+		Launcher: deps.Launcher,
+		Suspend:  suspend,
 	})
+	defer app.Close()
 	coord := collector.NewCoordinator(collector.Options{
 		Source:   source,
 		Network:  deps.Network,
@@ -98,6 +112,30 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 	})
 	defer coord.Close()
 
+	sessionResults := make(chan SessionResultEvent, 8)
+	heartbeatResults := make(chan HeartbeatResultEvent, 8)
+	captureEvents := make(chan CaptureStreamEvent, 64)
+	forwardCapture := func(gen uint64, stream <-chan capture.Event) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-stream:
+				if !ok {
+					select {
+					case captureEvents <- CaptureStreamEvent{Generation: gen, Closed: true}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				select {
+				case captureEvents <- CaptureStreamEvent{Generation: gen, Event: ev}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}
 	surface := NewSurface(w, h)
 	renderFrame := func() {
 		sw, sh := screen.Size()
@@ -127,6 +165,36 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 				coord.SetTarget(e.ID)
 			case PauseEffect:
 				coord.SetPaused(e.Paused)
+			case SessionRefreshEffect:
+				if app.session == nil || app.session.gen != e.Generation || !app.helperValid() {
+					continue
+				}
+				fetch, ok := app.TakeSessionFetch()
+				if ok && fetch.Generation == e.Generation {
+					go func(f sessionFetch) {
+						res := executeSessionFetch(ctx, f)
+						select {
+						case sessionResults <- res:
+						case <-ctx.Done():
+						}
+					}(fetch)
+				}
+			case HeartbeatEffect:
+				if client, gen, ok := app.takeSessionHeartbeat(e.Generation); ok {
+					go func(c *access.Client, g uint64) {
+						pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+						defer cancel()
+						_, err := c.Ping(pingCtx)
+						select {
+						case heartbeatResults <- HeartbeatResultEvent{Generation: g, Err: err}:
+						case <-ctx.Done():
+						}
+					}(client, gen)
+				}
+			case CaptureStartEffect:
+				if stream, gen, ok := app.ActivateCaptureStream(); ok {
+					go forwardCapture(gen, stream)
+				}
 			}
 		}
 		return false
@@ -194,8 +262,29 @@ func Run(ctx context.Context, screen Screen, deps Deps) error {
 				return nil
 			}
 			renderIfDirty()
+		case res := <-sessionResults:
+			effects := app.Update(res)
+			if handleEffects(effects) {
+				return nil
+			}
+			renderIfDirty()
+		case res := <-heartbeatResults:
+			effects := app.Update(res)
+			if handleEffects(effects) {
+				return nil
+			}
+			renderIfDirty()
+		case res := <-captureEvents:
+			effects := app.Update(res)
+			if handleEffects(effects) {
+				return nil
+			}
+			renderIfDirty()
 		case <-ageTicker:
-			app.Update(TickEvent{Now: nowFn()})
+			effects := app.Update(TickEvent{Now: nowFn()})
+			if handleEffects(effects) {
+				return nil
+			}
 			renderIfDirty()
 		}
 	}

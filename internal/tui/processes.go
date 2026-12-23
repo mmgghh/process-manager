@@ -107,6 +107,7 @@ func (a *App) rebuildRows() []Effect {
 		a.cachedSelected = model.Process{}
 	}
 	if changed {
+		a.noteViewChange("selection changed")
 		a.argvVisible = false
 		a.clearDetail()
 		a.resetProxyForTarget()

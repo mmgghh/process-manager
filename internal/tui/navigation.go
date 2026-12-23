@@ -89,6 +89,7 @@ func (a *App) popNavState() (navState, bool) {
 }
 
 func (a *App) restoreNavState(state navState) []Effect {
+	a.noteViewChange("navigation")
 	a.lens = state.lens
 	a.selected = state.selected
 	a.cachedSelected = state.cachedSelected
@@ -123,6 +124,7 @@ func (a *App) navigateToProcess(id model.ProcessID) []Effect {
 	if id.IsZero() {
 		return nil
 	}
+	a.noteViewChange("navigation")
 	a.pushNavState()
 	a.lens = collector.ViewProcesses
 	a.focus = focusList
@@ -153,6 +155,7 @@ func (a *App) navigateToProcess(id model.ProcessID) []Effect {
 }
 
 func (a *App) jumpToPortsForSocket(socketID model.SocketID, localPort uint16) []Effect {
+	a.noteViewChange("navigation")
 	a.pushNavState()
 	a.lens = collector.ViewPorts
 	a.focus = focusList
@@ -199,6 +202,7 @@ func (a *App) OpenContainer(id string) []Effect {
 	if id == "" {
 		return nil
 	}
+	a.noteViewChange("navigation")
 	a.pushNavState()
 	a.argvVisible = false
 	a.containerOpen = true
@@ -246,30 +250,7 @@ func (a *App) CaptureTarget() model.CaptureTarget {
 		if !ok {
 			c = model.Container{ID: a.containerOpenID}
 		}
-		procPID := c.HostPID
-		var initProc model.ProcessID
-		for _, p := range a.snapshot.Processes {
-			if c.HostPID > 0 && p.ID.PID == c.HostPID {
-				initProc = p.ID
-				break
-			}
-			if c.ID != "" && p.ContainerID != "" && (strings.EqualFold(p.ContainerID, c.ID) || strings.HasPrefix(strings.ToLower(c.ID), strings.ToLower(p.ContainerID))) {
-				if initProc.IsZero() || p.ContainerPID == 0 {
-					initProc = p.ID
-				}
-			}
-		}
-		if initProc.IsZero() && procPID > 0 {
-			initProc = model.ProcessID{PID: procPID, BootID: a.snapshot.BootID}
-		}
-		scope := model.ContainerScope{
-			EngineSocket: a.containers.Engine.SocketPath,
-			ContainerID:  c.ID,
-			StartedAt:    c.StartedAt,
-			InitProcess:  initProc,
-			CgroupID:     c.CgroupID,
-			NetNSInode:   c.NetNSInode,
-		}
+		scope := containerScopeForContainer(a, c)
 		return model.CaptureTarget{Container: &scope}
 	}
 	if a.lens == collector.ViewPorts {
@@ -350,6 +331,9 @@ func (a *App) renderContainerDetail(dst *Surface, x, y, w, h int) {
 		title += " (stopped)"
 	}
 	draw(title, theme.Accent, 2)
+	if a.launcher != nil && !a.SessionActive() {
+		draw(" Restricted — press a · helper approval needed for container mappings and backend attribution", theme.Warning, 2)
+	}
 	if a.haveContainers && a.containers.State != model.Measured {
 		draw(restrictedStateLabel(a.containers.State, a.containers.Reason), theme.Warning, 2)
 	}
@@ -407,7 +391,11 @@ func (a *App) renderContainerDetail(dst *Surface, x, y, w, h int) {
 			}
 			lineText := fmt.Sprintf("  %s:%d -> %d/%s", host, p.HostPort, p.ContainerPort, p.Transport)
 			if a.containers.Engine.Mode == model.DockerModeRootless {
-				lineText += " · rootless forwarder — Restricted: backend process restricted; helper not installed"
+				if a.launcher != nil {
+					lineText += " · rootless forwarder — Restricted — press a (helper approval required)"
+				} else {
+					lineText += " · rootless forwarder — Restricted: backend process restricted; helper not installed"
+				}
 			}
 			draw(lineText, theme.Text, 2)
 		}

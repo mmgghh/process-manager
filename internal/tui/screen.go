@@ -21,6 +21,8 @@ import (
 type Screen interface {
 	Init() error
 	Fini()
+	Suspend() error
+	Resume() error
 	Size() (int, int)
 	EventQ() chan tcell.Event
 	SetContent(x, y int, primary rune, combining []rune, style tcell.Style)

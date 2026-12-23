@@ -26,6 +26,8 @@ type fakeScreen struct {
 	initErr      error
 	initCalls    atomic.Int32
 	finiCalls    atomic.Int32
+	suspendCalls atomic.Int32
+	resumeCalls  atomic.Int32
 	showCalls    atomic.Int32
 	syncCalls    atomic.Int32
 	disableMouse atomic.Int32
@@ -53,7 +55,9 @@ func (f *fakeScreen) Init() error {
 	f.initCalls.Add(1)
 	return f.initErr
 }
-func (f *fakeScreen) Fini() { f.finiCalls.Add(1) }
+func (f *fakeScreen) Fini()          { f.finiCalls.Add(1) }
+func (f *fakeScreen) Suspend() error { f.suspendCalls.Add(1); return nil }
+func (f *fakeScreen) Resume() error  { f.resumeCalls.Add(1); return nil }
 func (f *fakeScreen) Size() (int, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

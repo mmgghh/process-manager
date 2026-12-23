@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/collector"
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/proxy"
@@ -85,6 +86,11 @@ type AppOptions struct {
 	InitialDockerStatus []model.DockerEngineStatus
 	InitialProxyEnv     *model.ProxyEnvReading
 	ProxyResolver       proxy.HostResolver
+	// Launcher opens optional root-only helper scopes after approval.
+	Launcher access.Launcher
+	// Suspend temporarily releases the terminal during sudo/helper launch and
+	// returns the paired resume callback.
+	Suspend func() func()
 }
 
 // App holds pure interactive UI state. Update consumes events and returns
@@ -165,6 +171,27 @@ type App struct {
 	containerOpenID string
 	picker          *ContainerPicker
 
+	// Optional helper approval, scoped active session, and capture UX.
+	launcher             access.Launcher
+	suspend              func() func()
+	approval             ApproveView
+	session              *helperSession
+	sessionReason        string
+	sessionStatus        string
+	viewGen              uint64
+	sessionFetchInFlight bool
+	helperDetail         *model.ProcessDetail
+	helperDetailTarget   model.ProcessID
+	helperThreads        *model.ThreadList
+	helperThreadsTarget  model.ProcessID
+	helperProxy          *model.ProxyEnvReading
+	helperProxyTarget    model.ProcessID
+	helperSockets        *model.SocketSnapshot
+	helperOwners         model.OwnerMap
+	helperContainers     *model.ContainerSnapshot
+	capture              CaptureView
+	captureRetained      *CaptureResult
+
 	inputMode   InputMode
 	searchField int
 	filterField int
@@ -216,6 +243,9 @@ func NewApp(opts AppOptions) *App {
 		selectedPos:       -1,
 		socketPos:         -1,
 		proxyResolver:     opts.ProxyResolver,
+		launcher:          opts.Launcher,
+		suspend:           opts.Suspend,
+		viewGen:           1,
 		detailSocketIndex: -1,
 		dirty:             true,
 	}
@@ -347,7 +377,10 @@ func (a *App) Update(ev Event) []Effect {
 			a.now = a.nowTime()
 		}
 		a.dirty = true
-		return nil
+		if a.capture.Open && a.capture.Phase == CaptureRunning {
+			a.clampCaptureScroll()
+		}
+		return a.tickSession(a.now)
 	case ResizeEvent:
 		if e.Width > 0 && e.Height > 0 {
 			a.width, a.height = e.Width, e.Height
@@ -362,6 +395,12 @@ func (a *App) Update(ev Event) []Effect {
 		return nil
 	case UpdateEvent:
 		return a.applyCollectorUpdate(e.Update)
+	case SessionResultEvent:
+		return a.applySessionResult(e)
+	case HeartbeatResultEvent:
+		return a.applyHeartbeatResult(e)
+	case CaptureStreamEvent:
+		return a.applyCaptureStreamEvent(e)
 	default:
 		return nil
 	}
@@ -518,7 +557,14 @@ func (a *App) resetProxyForTarget() {
 
 func (a *App) handleKey(ev KeyEvent) []Effect {
 	if ev.Key == KeyCtrlC {
+		a.closeAll("quit")
 		return []Effect{QuitEffect{}}
+	}
+	if a.approval.Open {
+		return a.handleApprovalKey(ev)
+	}
+	if a.capture.Open {
+		return a.handleCaptureKey(ev)
 	}
 	if a.picker != nil && a.picker.IsOpen() {
 		id, accepted, changed := a.picker.Update(ev)
@@ -537,6 +583,7 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 			return nil
 		}
 		if ev.Key == KeyRune && ev.Rune == 'q' {
+			a.closeAll("quit")
 			return []Effect{QuitEffect{}}
 		}
 		return nil
@@ -550,6 +597,7 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 			if state, ok := a.popNavState(); ok {
 				return a.restoreNavState(state)
 			}
+			a.noteViewChange("navigation")
 			a.containerOpen = false
 			a.containerOpenID = ""
 			a.dirty = true
@@ -560,7 +608,17 @@ func (a *App) handleKey(ev KeyEvent) []Effect {
 				return a.switchLens(collector.ViewProcesses)
 			case '2':
 				return a.switchLens(collector.ViewPorts)
+			case 'a':
+				return a.openApprovalModal()
+			case 'c':
+				return a.openCaptureModal()
+			case 'R':
+				if a.session != nil {
+					a.endSession("revoked")
+				}
+				return nil
 			case 'q':
+				a.closeAll("quit")
 				return []Effect{QuitEffect{}}
 			}
 		}
@@ -680,6 +738,16 @@ func (a *App) handleNormalRune(r rune) []Effect {
 		effects = append(effects, RefreshEffect{Scope: collector.ScopeSockets}, RefreshEffect{Scope: collector.ScopeContainer})
 		a.dirty = true
 		return effects
+	case 'a':
+		return a.openApprovalModal()
+	case 'c':
+		return a.openCaptureModal()
+	case 'R':
+		if a.session != nil {
+			a.endSession("revoked")
+			return nil
+		}
+		return nil
 	case 'v':
 		if a.lens == collector.ViewProcesses && !a.selected.IsZero() {
 			a.argvVisible = !a.argvVisible
@@ -706,6 +774,7 @@ func (a *App) handleNormalRune(r rune) []Effect {
 		a.dirty = true
 		return nil
 	case 'q':
+		a.closeAll("quit")
 		return []Effect{QuitEffect{}}
 	}
 	return nil
@@ -715,6 +784,7 @@ func (a *App) switchLens(view collector.ViewID) []Effect {
 	if a.lens == view {
 		return nil
 	}
+	a.noteViewChange("navigation")
 	a.lens = view
 	a.focus = focusList
 	a.argvVisible = false
@@ -1027,6 +1097,7 @@ func (a *App) selectPos(pos int) []Effect {
 	if id == a.selected {
 		return nil
 	}
+	a.noteViewChange("selection changed")
 	a.selected = id
 	a.cachedSelected = row.proc
 	a.hasCached = true
@@ -1108,6 +1179,14 @@ func (a *App) Render(dst *Surface) {
 	dst.Clear(a.theme.Text)
 	if a.helpOpen {
 		a.renderHelp(dst)
+		return
+	}
+	if a.approval.Open {
+		a.renderApproval(dst)
+		return
+	}
+	if a.capture.Open {
+		a.renderCapture(dst)
 		return
 	}
 	if a.picker != nil && a.picker.IsOpen() {
@@ -1229,6 +1308,11 @@ func (a *App) renderHeader(dst *Surface) {
 	}
 	if a.showKernel {
 		segs = append(segs, segment{" · kernel:on", a.theme.Label})
+	}
+	if badge := a.sessionBadge(); badge != "" {
+		segs = append(segs, segment{" ·" + badge, a.theme.Label})
+	} else if a.sessionStatus != "" {
+		segs = append(segs, segment{" · " + a.sessionStatus, a.theme.Warning})
 	}
 	count := fmt.Sprintf("%d/%d", a.matchCount, a.totalCount)
 	if a.lens == collector.ViewPorts {
@@ -1415,6 +1499,10 @@ func (a *App) renderFooter(dst *Surface) {
 	}
 	full := " 1/2 lens  / search  f filter  s sort  t tree  Space pause  r refresh  Enter detail  ? help  q quit"
 	compact := " 1/2 lens  / search  f filter  Enter detail  ? help  q quit"
+	if a.launcher != nil {
+		full = " 1/2  / search  f filter  Enter detail  a approve  c capture  R revoke  ? help  q quit"
+		compact = " 1/2 / f Enter detail a approve c capture ? help q quit"
+	}
 	text := compact
 	if w > len(full)+1 {
 		text = full
@@ -1446,6 +1534,14 @@ func (a *App) renderHelp(dst *Surface) {
 		{"", a.theme.Text},
 		{" Restricted details need the optional helper (not installed in this build).", a.theme.Muted},
 		{" Press ? or Esc to close · q or Ctrl-C to quit", a.theme.Muted},
+	}
+	if a.launcher != nil {
+		lines = append(lines,
+			segment{"", a.theme.Text},
+			segment{" a Approve scoped helper session (read-only metadata, 30m TTL)", a.theme.Text},
+			segment{" c Timed capture (default 10s, metadata only, explicit start)", a.theme.Text},
+			segment{" R Revoke active helper session; x stops running capture", a.theme.Text},
+		)
 	}
 	for i, line := range lines {
 		if i >= h {
