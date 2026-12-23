@@ -1,0 +1,498 @@
+.TH PROCESS-MANAGER 1 "2026-12-23" "process-manager" "User Commands"
+.SH NAME
+process-manager \- read-only terminal inspector for local processes, sockets, Docker port mappings, and proxy indicators
+.SH SYNOPSIS
+.B process-manager
+.RI [ \-\-version | \-\-help ]
+.SH DESCRIPTION
+.B process-manager
+is a read-only, keyboard-driven terminal inspector for one Debian 13 (trixie)
+host, used from a local terminal or an SSH session. It reads procfs directly,
+queries
+.B NETLINK_SOCK_DIAG
+through
+.IR golang.org/x/sys/unix ,
+resolves systemd unit membership over the system and user D-Bus managers, and
+queries the Docker Engine HTTP API over local Unix sockets with GET-only
+requests. It does not shell out to
+.BR ps ,
+.BR procs ,
+.BR ss ,
+.BR systemctl ,
+.BR docker ,
+or
+.BR iproute2 ,
+and it never reads Docker configuration or context files.
+.PP
+The program is strictly read-only. It sends no signals, attaches no tracer
+with
+.BR ptrace (2),
+writes nothing to inspected processes, performs no Docker mutations, and
+captures no packet payload. It keeps no daemon, listening socket, history,
+or persisted capture data.
+.PP
+Two top-level lenses keep search unambiguous: Processes searches reported
+name, executable path, and arguments; Ports searches local TCP/UDP ports and
+Docker bindings. Optional administrator-approved restricted reads and timed
+metadata-only capture use the separately packaged
+.BR process-manager-helper (8)
+through an exact no-argument
+.B sudo
+rule. The normal unprivileged interface remains usable without the helper,
+Docker, or capture.
+.SH OPTIONS
+.TP
+.B \-\-version
+Print build version, commit, and Go version information and exit.
+.TP
+.B \-\-help
+Print command usage and exit.
+.PP
+No other arguments are accepted. Without arguments, stdin and stdout must both
+be a terminal.
+.SH KEYS
+.SS Global and lenses
+.TP
+.B 1
+Processes lens.
+.TP
+.B 2
+Ports lens.
+.TP
+.B /
+Search the active lens. While entering a query, Tab and Shift-Tab move between
+the text field, Match case, and Exact name; typing or pressing Space/Enter on a
+toggle field changes it. Enter on the text field closes input; Esc clears the
+query and closes input.
+.TP
+.B f
+Open filters for the active lens.
+For Processes: owner, unit, process state, recent CPU use, and container.
+For Ports: protocol, state, owner, and container.
+Tab and Shift-Tab move between fields; typing edits text fields; Space, x,
+Enter, or Left/Right toggle or cycle choices; Enter closes; Esc clears and
+closes.
+.TP
+.B s
+Cycle quick sort in the Processes lens: CPU, RAM, swap.
+.TP
+.B S
+Reverse the current Processes sort order.
+.TP
+.B t
+Toggle the Processes parent-child tree view. Matching rows with nonmatching
+ancestors are shown with dimmed context rows that are not selectable and are
+not counted in match totals.
+.TP
+.B k
+Move up. When kernel threads are present or currently shown, k toggles their
+visibility instead; in the detail Threads or Sockets tabs it moves within that
+tab, and in the Ports lens it moves up. Use the arrow keys when k is toggling
+kernel threads.
+.TP
+.B K
+Toggle kernel threads in the Processes lens.
+.TP
+.B Up, Down, j, PgUp, PgDn, Home, End
+Navigate rows, threads, or socket detail entries. In the list, j and k move
+down and up.
+.TP
+.B Tab, Shift-Tab
+In a focused detail pane, cycle the detail tabs: Overview, Threads, Sockets,
+Docker, and Proxy. In search or filter input, move between fields.
+.TP
+.B Enter
+Inspect details for the selected process (or focus the detail pane), inspect
+the selected port owner or open its container, or open container details from
+the Docker tab. In the detail Sockets tab, Enter jumps to the Ports lens for
+that socket.
+.TP
+.B Esc
+Clear active search/filters, leave detail focus, close a picker or modal,
+return to the previous navigation target, or return to the Processes lens.
+In the approval modal it cancels when not opening; in capture configuration
+it cancels; during a running capture it toggles the stop prompt; on a finished
+capture it closes the view while retaining results in memory.
+.TP
+.B v
+Reveal or hide full arguments in the process Overview detail. Arguments are
+hidden again whenever the selected target changes or detail focus is left.
+.TP
+.B C
+Open details for the selected process's container, or open the searchable
+container picker when no container is matched. In the picker, type to filter,
+use arrows/PgUp/PgDn/Home/End to move, Enter to select, and Esc to close.
+.TP
+.B e
+On the Proxy detail tab, enter an operator-supplied proxy endpoint as
+.IR host:port .
+.TP
+.B d
+On the Proxy detail tab, explicitly resolve hostnames for known endpoints.
+.PP
+Resolution is never implicit during polling; it is bounded and labeled as an
+explicit action.
+.TP
+.B Space
+Pause or resume automatic watch refreshes. Pausing stops polling but keeps an
+approved helper session and its heartbeat alive.
+.TP
+.B r
+Refresh now.
+.TP
+.B ?
+Open the key help overlay. Esc or ? closes it.
+.TP
+.B a
+Open the scope approval confirmation for the current target.
+.TP
+.B c
+Open the timed capture configuration modal.
+.TP
+.B R
+Revoke the active helper session.
+.TP
+.B q, Ctrl-C
+Quit and restore the terminal. Ctrl-C also works in modals.
+.SS Approval modal
+.TP
+.B y, Y, Enter
+Confirm the displayed target scope and launch sudo/helper authorization (also
+retries after a failed attempt).
+.TP
+.B n, N, Esc
+Cancel the confirmation when not waiting for authorization.
+.SS Capture modal
+.TP
+.B Tab, Shift-Tab
+Move between capture fields.
+.TP
+.B Left, Right, Enter, Space, t
+On the target-kind field, cycle process, local port, and container. Keys 1, 2,
+and 3 select process, local port, or container directly. On TCP or UDP fields,
+toggle the protocol with Enter, Space, x, t (TCP), or u (UDP).
+.TP
+.B Container search field
+Type to filter containers; arrows, Home/End, and PgUp/PgDn move; Enter selects
+the highlighted container and moves to the protocol fields.
+.TP
+.B Remote address, remote port, duration
+Type a numeric IPv4 or IPv6 address, a numeric port, or a duration in seconds
+(default 10, allowed 1-60). Press Enter on those fields to advance.
+.TP
+.B Start capture
+With the Start field selected, press Enter, Space, s, or S to start. Capture
+always requires an explicit start and opens a helper session scoped to the
+chosen target.
+.TP
+.B x, X
+While running, request early stop. Esc toggles a stop confirmation prompt;
+x confirms the stop and Esc keeps the capture running.
+.TP
+.B Arrows, PgUp, PgDn, Home, End
+Scroll the running or finished flow table.
+.TP
+.B Backspace, Delete
+On a finished or unavailable capture view, clear retained results and close.
+.SS Container detail overlay
+Esc returns to the previous target. Keys 1, 2, a, c, R, and q work as above.
+.SH LENSES AND SEMANTICS
+.SS Processes
+Rows show PID, CPU percentage, RSS, user, Linux state, systemd unit or
+container, and command. CPU uses the delta of user plus system CPU ticks over
+the latest sample window, with 100% per fully used logical CPU; the first
+sample is shown as waiting rather than zero. RSS approximates memory and can
+count shared pages in multiple processes. PSS and swap proportional fields are
+read on demand from smaps and may be restricted. The quick swap estimate
+excludes shared-memory swap. Process identity is the tuple of boot ID, PID,
+and kernel start ticks; stale asynchronous results for another identity or
+view are discarded. A selected process that exits keeps its last reading
+labeled Exited. The first list refresh has no rate baseline.
+.PP
+systemd membership is obtained with GetUnitByPID over D-Bus. A unit relationship
+is reported as service owner only when the unit is a service whose MainPID
+matches the process; slices, scopes, and non-main workers are labeled as
+membership. When D-Bus is unavailable, a cgroup-derived membership is labeled
+as such and never claimed as service ownership.
+.PP
+Search is case-insensitive by default, supports Match case and Exact name
+(whole reported name or executable filename), identifies the matched field,
+and is combined with filters and stable sorting. Arguments stay hidden until v
+and are treated as potentially secret display data.
+.SS Ports and proxy
+The Ports lens lists IPv4/IPv6 TCP and UDP sockets from NETLINK_SOCK_DIAG in the
+host network namespace. Rows show local endpoint, protocol, family, state,
+visible owners, Docker mapping/attribution, and TCP rate estimates. Listener
+and unconnected sockets sort before other states on the same port. Owners are
+resolved through readable process file descriptors; shared sockets retain
+every visible owner, and unowned sockets remain visible rather than being
+dropped. TCP rates are deltas of acknowledged and received byte counters over
+the sample window; the first sample, counter reset, UDP sockets, and shared or
+unavailable counters have explicit labels and never appear as measured zero.
+.PP
+The Proxy detail tab reads only allowlisted proxy environment keys from
+/proc/<pid>/environ (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY, and lowercase
+forms). These are labeled launch settings, not proof of current routing. URL
+userinfo, query, and fragment are stripped before display, and invalid values
+are replaced by a placeholder; raw environment values are never stored or
+logged. Observed endpoint evidence is separate from launch settings. An
+operator-supplied endpoint entered with e can be associated with visible local
+listeners or peers. Port 443 alone leaves the application protocol unknown.
+There is no per-request route verification; routing is labeled unknown.
+.SS Docker
+Docker discovery accepts only local Unix sockets:
+.B DOCKER_HOST
+must be an absolute
+.B unix://
+path if set; TCP and other schemes are rejected with a typed notice. If unset,
+the program tries
+.B /run/user/<uid>/docker.sock
+and
+.B /var/run/docker.sock .
+Each engine is probed with GET /version and labeled rootless, system, or
+unknown after GET /info. The client uses GET-only
+.B /version, /info, /containers/json,
+and
+.B /containers/<id>/json
+requests over the Unix socket, refuses redirects, ignores environment proxies,
+bounds response sizes and concurrency, and never reads
+.B ~/.docker/config.json
+or Docker context files. A denied or missing socket is shown as Restricted or
+Unavailable while the rest of the interface remains usable.
+.PP
+Published ports are joined to containers by transport, port, and compatible
+host address. Standard bridge publishings are labeled observed; host-network
+containers share the host namespace and are labeled host network. Rootless
+Docker host networking can use the RootlessKit namespace rather than the host
+network namespace (as in the tested Debian 13 rootless configuration; engine
+versions/modes differ), so host socket enumeration will not show those
+listeners. Rootless host-network containers are labeled restricted/not visible
+rather than assumed to be host sockets; engine version and mode are displayed.
+Published rootless ports are often owned on the host by a port forwarder (for
+example rootlesskit); the mapping remains visible but the backend container
+process is labeled restricted/rootless forwarder until a container scope is
+approved. Unsupported or unverified rootless variants use degraded labels
+rather than inferred ownership. Docker names, IDs, images, labels, states, and
+network modes are treated as untrusted display text.
+.SH HELPER APPROVAL
+Restricted details need the optional helper package and an administrator
+configured rule at
+.BR /etc/sudoers.d/process-manager .
+The TUI confirms the exact target identity, namespace/engine, allowed
+operations, read-only metadata-only statement, and 30-minute TTL before
+approval. On confirmation it suspends the screen, runs
+.B /usr/bin/sudo \-v
+for terminal authentication, then starts
+.B /usr/bin/sudo \-n \-\- /usr/libexec/process-manager/helper
+with no arguments and pipes only. The helper is root-only, is not setuid, has
+no daemon or listening socket, and owns one immutable typed scope per process.
+Sessions have an absolute 30-minute TTL and a 60-second idle timeout, are
+heartbeated every 5 seconds by the TUI, and end on navigation, selection
+change, revoke with R, expiry, helper death, app exit, or stdin EOF. Restricted
+data refreshes automatically only while the approved view remains active; the
+TUI never re-authorizes automatically. Pause keeps the session and heartbeat
+alive but stops polling.
+.PP
+The installed sudoers rule is:
+.PP
+.nf
+Defaults!/usr/libexec/process-manager/helper !use_pty
+%sudo ALL=(root) /usr/libexec/process-manager/helper ""
+.fi
+.PP
+The empty quoted argument permits only the no-argument helper. The rule still
+requires the invoking user's sudo authentication unless an administrator
+separately configures otherwise; !use_pty applies only to this command so the
+stdio protocol is not wrapped in a pseudo-terminal. Administrators may adapt
+the group instead of %sudo and should validate changes with
+.BR "visudo \-cf" .
+See
+.BR process-manager-helper (8)
+and the security model for details, allowed operations, and residual risks.
+.SH CAPTURE
+Capture is opt-in and starts only from c and an explicit Start action. It
+requires the approved helper and a fixed root-owned
+.B /usr/bin/bpftrace
+with tested version
+.B v0.23.2
+(Debian 13 package 0.23.2-1), readable kernel BTF at
+.BR /sys/kernel/btf/vmlinux ,
+no kernel lockdown, and cgroup v2. The executable is never resolved through
+PATH and is never run with --unsafe.
+.PP
+The modal is prefilled from the current selection and allows a process target,
+local-port target, or a searchable container target (container capture requires
+its own complete container scope). TCP and/or UDP can be selected (both by
+default); remote address and port filters are optional numeric values (IPv4 or
+IPv6 address, port 1-65535); duration defaults to 10 seconds and must be 1-60
+seconds. Remote filtering is done in the helper in Go on parsed numeric
+endpoints, never in the script. The fixed script contains only validated
+numeric placeholders and no user text or shell interpolation.
+.PP
+The declared byte scope is
+.BR socket_app_bytes :
+sent bytes are those accepted into the socket transmit path by tcp_sendmsg or
+udp_sendmsg; received bytes are those returned by tcp_recvmsg or udp_recvmsg or
+moved from the receive queue by tcp_splice_read. Counts exclude IP/TCP/UDP
+headers, loopback Ethernet framing, TCP handshakes and control packets, and
+retransmissions. No packet payload bytes are read or emitted. The network_bytes
+scope is part of the provider contract but no shipped provider claims it.
+Other zero-copy paths such as sendfile variants, kernel TLS, or io_uring socket
+paths are not separately probed.
+.PP
+While running, the view shows a countdown, scope, coverage counters
+(observed, flows, dropped, unsupported, out-of-scope), and a virtualized flow
+table sorted by total bytes descending with first/last timestamps (UTC),
+protocol, endpoints, sent/received byte counts, and attribution. x stops early;
+Esc opens a stop prompt. The terminal summary reason is completed, cancelled,
+expired, target_exited, provider_unavailable, or provider_error. Dropped
+observations are parsed from bpftrace Lost N events lines and are never folded
+into a successful zero; unsupported records are counted separately; only a
+completed capture with zero observations, flows, drops, unsupported, and
+out-of-scope records is shown as clean zero traffic. Missing tool, unsupported
+version, missing BTF, kernel lockdown, missing cgroup v2, non-root probe, or
+smoke probe failure is shown as unavailable/denied with a reason, never as an
+empty successful capture. Results are retained in memory until closed with Esc
+or cleared with Backspace/Delete or app exit; they are never persisted.
+.PP
+Background backend startup is on the order of 1.3-1.5 seconds and teardown
+about 1.0-1.3 seconds; bpftrace pulls in clang/LLVM/libbpfcc and uses about
+135-145 MiB RSS in the ADR measurements. The active duration timer starts only
+after the backend reports ready. The backend runs in its own process group
+with parent-death signal; the helper kills and reaps the whole group on stop,
+timeout, target exit, session close, EOF, or shutdown. Backend output is
+bounded; the helper enforces limits of 4096 bytes per line, 100,000 records,
+4096 retained flows, 8 MiB output, and 60 seconds elapsed. Live IPv6 capture
+validation and standard Docker combinations remain explicit Phase 7 opt-in
+gates; see
+.BR docs/adr/0001-capture-backend.md .
+.SH FILES
+.TP
+.B /usr/bin/process-manager
+Installed TUI binary.
+.TP
+.B /usr/libexec/process-manager/helper
+Optional root-only helper binary (separate package).
+.TP
+.B /etc/sudoers.d/process-manager
+Helper sudoers conffile installed by the helper package with mode 0440
+root:root.
+.TP
+.B /usr/share/man/man1/process-manager.1.gz
+This manual page.
+.TP
+.B /usr/share/doc/process-manager/
+Documentation, copyright, and third-party notices. The per-user installer uses
+.B ${PREFIX:-$HOME/.local}/bin/process-manager
+and
+.B ${PREFIX:-$HOME/.local}/share/man/man1/
+with documentation under
+.B ${PREFIX:-$HOME/.local}/share/doc/process-manager/
+and an install manifest.
+.TP
+.B /proc
+Process and socket ownership data, boot ID, and proxy launch environment.
+.TP
+.B /run/user/<uid>/docker.sock, /var/run/docker.sock
+Local Docker Engine Unix socket candidates.
+.TP
+.B /usr/bin/bpftrace, /sys/kernel/btf/vmlinux, /sys/fs/cgroup/cgroup.controllers
+Optional capture backend and kernel prerequisites.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+If set to any non-empty value, disable color and use the monochrome theme
+(per no-color.org). Also honored by tcell color detection.
+.TP
+.B TERM, COLORTERM
+Terminal type and color capability detection. TERM=dumb disables color.
+.B LC_ALL, LC_CTYPE, LANG
+Locale used for terminal character-set detection.
+.TP
+.B TCELL_NEGOTIATE
+Set to disable to turn off tcell capability negotiation during startup.
+.TP
+.B TCELL_ALTSCREEN
+Set to disable to avoid the alternate screen buffer.
+.TP
+.B TCELL_ESCDELAY
+Positive Escape disambiguation delay in milliseconds.
+.TP
+.B TCELL_KEYBOARD_PROTOCOL
+Force legacy, kitty, win32, or xterm keyboard reporting; auto restores startup
+negotiation.
+.TP
+.B TCELL_TRUECOLOR
+Set to disable to turn off truecolor detection.
+.TP
+.B TCELL_MOUSE
+Set to disable; mouse reporting is disabled by the application regardless.
+.TP
+.B COLUMNS, LINES
+Fallback terminal dimensions when the terminal does not report a size.
+.TP
+.B RUNEWIDTH_EASTASIAN
+Set to 1, true, or yes to enable East Asian ambiguous-width handling.
+.TP
+.B DOCKER_HOST
+Optional Docker endpoint. Only an absolute unix:// socket path is accepted;
+TCP and other schemes are rejected and reported as unavailable. Docker config
+and context files are never consulted.
+.TP
+.B HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY (and lowercase)
+These variables are not used to make outbound HTTP requests by this program.
+They are read only from an inspected target's /proc/<pid>/environ as redacted
+proxy launch settings; Docker HTTP uses no proxy.
+.PP
+The helper strips proxy variables from its serving environment and never
+consults DOCKER_HOST; its container scope uses only the validated engine socket
+pinned in the approved request.
+.SH EXIT STATUS
+.TP
+.B 0
+Clean quit, or successful --version or --help output.
+.TP
+.B 1
+Terminal screen initialization failed or the interactive session ended with an
+error.
+.TP
+.B 2
+Unknown or unexpected argument, or stdin/stdout is not a TTY in interactive
+mode.
+.SH LIMITATIONS
+Read-only v1 covers one local Debian 13 host from a local terminal or SSH, not
+remote hosts or Kubernetes APIs. It has no signals, stop/restart, ptrace,
+process writes, Docker mutation, or payload capture. It has no persistent
+daemon, listening socket, history, or on-disk capture store.
+.PP
+Other users' procfs fields, smaps details, environments, threads, and file
+descriptor ownership can be denied by normal Unix permissions, hidepid mount
+options, Yama ptrace_scope, capabilities, or LSMs. Missing or restricted data
+is labeled explicitly and never rendered as zero; helper approval may still be
+blocked by those kernel restrictions. Shared sockets aggregate counters across
+owners; unowned sockets cannot be attributed; short-lived sockets can disappear
+between one-second samples; UDP has no sampled TCP rate counter. Docker access
+requires a Unix socket readable by the user; rootless host-network listeners
+may not be visible in the host namespace and are labeled restricted, and
+published rootless ports may be owned by a host forwarder with backend
+attribution restricted unless a container scope is approved. Standard Docker on Debian 13 and other
+kernel/version combinations remain unverified until recorded by Phase 7 live
+gates.
+.PP
+Proxy environment values reflect the initial environment visible in procfs
+and may be stale or inaccessible; endpoint evidence does not prove that
+requests used a proxy or how each request was routed. Capture depends on the
+exact bpftrace version, kernel BTF/lockdown state, cgroup v2, and Linux 6.12
+structure layout; it is lossy under micro-syscall floods (drops are labeled),
+has startup/teardown latency and memory cost, does not separately cover every
+zero-copy socket path, and its IPv6 live validation remains a Phase 7 opt-in
+gate. No security guarantee is implied; see
+.BR docs/security-model.md .
+.SH SEE ALSO
+.BR process-manager-helper (8),
+.BR sudo (8),
+.BR sudoers (5),
+.BR bpftrace (8)
+.PP
+Repository documentation: README.md, docs/security-model.md,
+docs/adr/0001-capture-backend.md, THIRD_PARTY_NOTICES.md.

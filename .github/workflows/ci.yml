@@ -28,3 +28,9 @@ jobs:
         run: make build
       - name: Build contract test
         run: bash scripts/tests/build_test.sh
+      - name: License check
+        run: bash scripts/licenses.sh --check
+      - name: License test
+        run: bash scripts/tests/licenses_test.sh
+      - name: Docs check
+        run: bash scripts/tests/docs_test.sh
