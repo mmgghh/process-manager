@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -290,12 +292,13 @@ func realActionLocalPrereqs() actionLocalPrereqs {
 }
 
 type actionHelperGateInput struct {
-	Operator         bool
-	HelperPath       string
-	HelperExecutable bool
-	SudoExecutable   bool
-	InstalledHelper  bool
-	SudoersValid     bool
+	Operator               bool
+	HelperPath             string
+	HelperExecutable       bool
+	SudoExecutable         bool
+	InstalledHelper        bool
+	SudoersValid           bool
+	HelperMatchesInstalled bool
 }
 
 func validateActionHelperGate(getenv func(string) string, in actionHelperGateInput) (bool, string, error) {
@@ -321,10 +324,40 @@ func validateActionHelperGate(getenv func(string) string, in actionHelperGateInp
 	if !in.InstalledHelper {
 		return true, "", errors.New("PM_TEST_HELPER_ACTIONS=1 requires installed executable /usr/libexec/process-manager/helper")
 	}
+	if !in.HelperMatchesInstalled {
+		return true, "", errors.New("PM_HELPER_PATH does not match installed /usr/libexec/process-manager/helper")
+	}
 	if !in.SudoersValid {
 		return true, "", errors.New("PM_TEST_HELPER_ACTIONS=1 requires /etc/sudoers.d/process-manager mode 440 root:root")
 	}
 	return true, helperPath, nil
+}
+
+func actionFileSHA256(path string) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return sum, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return sum, err
+	}
+	copy(sum[:], h.Sum(nil))
+	return sum, nil
+}
+
+func actionHelperArtifactsMatch(installedPath, builtPath string) bool {
+	installedSum, err := actionFileSHA256(installedPath)
+	if err != nil {
+		return false
+	}
+	builtSum, err := actionFileSHA256(builtPath)
+	if err != nil {
+		return false
+	}
+	return installedSum == builtSum
 }
 
 func realActionHelperGateInput() actionHelperGateInput {
@@ -340,13 +373,16 @@ func realActionHelperGateInput() actionHelperGateInput {
 	if info, err := os.Stat("/usr/bin/sudo"); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 		in.SudoExecutable = true
 	}
-	if info, err := os.Stat("/usr/libexec/process-manager/helper"); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+	if info, err := os.Stat(acceptanceHelperPath); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 		in.InstalledHelper = true
 	}
 	if info, err := os.Stat("/etc/sudoers.d/process-manager"); err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o440 {
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid == 0 && st.Gid == 0 {
 			in.SudoersValid = true
 		}
+	}
+	if in.HelperExecutable && in.InstalledHelper {
+		in.HelperMatchesInstalled = actionHelperArtifactsMatch(acceptanceHelperPath, in.HelperPath)
 	}
 	return in
 }
@@ -1084,6 +1120,8 @@ func TestActionGateScriptsFixture(t *testing.T) {
 		"helper-actions",
 		"ACCEPTANCE_ACTIONS",
 		"ACCEPTANCE_HELPER_ACTIONS",
+		"does not match installed",
+		"cmp -s",
 	} {
 		if !strings.Contains(string(acceptanceScript), needle) {
 			t.Fatalf("scripts/acceptance.sh missing action gate wiring %q", needle)
@@ -1107,6 +1145,8 @@ func TestActionGateScriptsFixture(t *testing.T) {
 		"PM_HELPER_PATH",
 		"action.execute",
 		"opt-in required",
+		"does not match installed",
+		"cmp -s",
 	} {
 		if !strings.Contains(string(smoke), needle) {
 			t.Fatalf("helper-actions-smoke.sh missing %q", needle)
@@ -1141,7 +1181,7 @@ func TestActionHelperGateRequiresEnvironment(t *testing.T) {
 	}
 	satisfied := actionHelperGateInput{
 		Operator: true, HelperPath: "/tmp/process-manager-helper", HelperExecutable: true,
-		SudoExecutable: true, InstalledHelper: true, SudoersValid: true,
+		SudoExecutable: true, InstalledHelper: true, SudoersValid: true, HelperMatchesInstalled: true,
 	}
 	requested, path, err := validateActionHelperGate(envOn, satisfied)
 	if !requested || path != satisfied.HelperPath || err != nil {
@@ -1163,6 +1203,7 @@ func TestActionHelperGateRequiresEnvironment(t *testing.T) {
 		{"helper not executable", func() actionHelperGateInput { in := satisfied; in.HelperExecutable = false; return in }(), "executable regular file"},
 		{"sudo missing", func() actionHelperGateInput { in := satisfied; in.SudoExecutable = false; return in }(), "/usr/bin/sudo"},
 		{"installed helper missing", func() actionHelperGateInput { in := satisfied; in.InstalledHelper = false; return in }(), "/usr/libexec/process-manager/helper"},
+		{"built artifact mismatch", func() actionHelperGateInput { in := satisfied; in.HelperMatchesInstalled = false; return in }(), "does not match installed /usr/libexec/process-manager/helper"},
 		{"sudoers invalid", func() actionHelperGateInput { in := satisfied; in.SudoersValid = false; return in }(), "/etc/sudoers.d/process-manager"},
 	}
 	for _, tc := range cases {
@@ -1175,6 +1216,37 @@ func TestActionHelperGateRequiresEnvironment(t *testing.T) {
 				t.Fatalf("helper gate error = %v, want substring %q", err, tc.wantSubstr)
 			}
 		})
+	}
+}
+
+func TestActionHelperArtifactMatching(t *testing.T) {
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "installed-helper")
+	built := filepath.Join(dir, "built-helper")
+	other := filepath.Join(dir, "other-helper")
+	if err := os.WriteFile(installed, []byte("identical built helper artifact"), 0o755); err != nil {
+		t.Fatalf("write installed fixture: %v", err)
+	}
+	if err := os.WriteFile(built, []byte("identical built helper artifact"), 0o755); err != nil {
+		t.Fatalf("write built fixture: %v", err)
+	}
+	if err := os.WriteFile(other, []byte("different helper artifact"), 0o755); err != nil {
+		t.Fatalf("write other fixture: %v", err)
+	}
+	if !actionHelperArtifactsMatch(installed, built) {
+		t.Fatal("identical installed/built fixture hashes did not match")
+	}
+	if !actionHelperArtifactsMatch(built, built) {
+		t.Fatal("same-path helper artifact did not match itself")
+	}
+	if actionHelperArtifactsMatch(installed, other) {
+		t.Fatal("different installed/built fixture hashes matched")
+	}
+	if actionHelperArtifactsMatch(installed, filepath.Join(dir, "missing")) {
+		t.Fatal("missing built fixture matched installed helper")
+	}
+	if actionHelperArtifactsMatch(filepath.Join(dir, "missing"), built) {
+		t.Fatal("missing installed fixture matched built helper")
 	}
 }
 
@@ -1511,11 +1583,17 @@ func TestActionLiveHelperActionScope(t *testing.T) {
 	if err != nil || !strings.Contains(string(versionOut), "process-manager-helper") {
 		t.Fatalf("PM_HELPER_PATH --version failed: %v output=%q", err, versionOut)
 	}
+	if !actionHelperArtifactsMatch(acceptanceHelperPath, helperPath) {
+		t.Fatalf("PM_HELPER_PATH does not match installed %s", acceptanceHelperPath)
+	}
+	// The packaged sudoers rule authorizes only the exact no-argument
+	// installed helper path, so invoke that path after verifying the built
+	// PM_HELPER_PATH artifact is byte-identical to it.
 	runner := &acceptanceRunner{}
 	launcher := access.NewSudoLauncherWithOptions(access.SudoLauncherOptions{
 		Runner:     runner,
 		SudoPath:   acceptanceSudoPath,
-		HelperPath: helperPath,
+		HelperPath: acceptanceHelperPath,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1533,7 +1611,7 @@ func TestActionLiveHelperActionScope(t *testing.T) {
 	// leave the disposable process untouched.
 	readClient, err := launcher.Open(ctx, access.ScopeRequest{Kind: access.ScopeProcess, Process: &id}, suspend)
 	if err != nil {
-		t.Fatalf("real helper read scope open (check helper package/sudoers permit %s): %v", helperPath, err)
+		t.Fatalf("real helper read scope open via installed %s (built PM_HELPER_PATH %s verified identical): %v", acceptanceHelperPath, helperPath, err)
 	}
 	if _, err := readClient.ExecuteAction(ctx); access.ErrorCode(err) != access.CodeOutOfScope {
 		_ = readClient.Close()
@@ -1556,7 +1634,7 @@ func TestActionLiveHelperActionScope(t *testing.T) {
 	}
 	actionClient, err := launcher.Open(ctx, access.ScopeRequest{Kind: access.ScopeAction, Action: &actionReq}, suspend)
 	if err != nil {
-		t.Fatalf("real helper action scope open (check helper package/sudoers permit %s): %v", helperPath, err)
+		t.Fatalf("real helper action scope open via installed %s (built PM_HELPER_PATH %s verified identical): %v", acceptanceHelperPath, helperPath, err)
 	}
 	grant, ok := actionClient.Grant()
 	if !ok || grant.Kind != access.ScopeAction {
@@ -1844,10 +1922,13 @@ func TestActionLiveDockerRestart(t *testing.T) {
 				t.Fatalf("standard Docker restart helper gate prerequisites missing: %v", gateErr)
 			}
 			assertHelperInstalled(t)
+			if !actionHelperArtifactsMatch(acceptanceHelperPath, helperPath) {
+				t.Fatalf("PM_HELPER_PATH does not match installed %s", acceptanceHelperPath)
+			}
 			launcher := access.NewSudoLauncherWithOptions(access.SudoLauncherOptions{
 				Runner:     &acceptanceRunner{},
 				SudoPath:   acceptanceSudoPath,
-				HelperPath: helperPath,
+				HelperPath: acceptanceHelperPath,
 			})
 			actionReq := model.ActionRequest{
 				Kind:      model.ActionRestartContainer,
@@ -1856,7 +1937,7 @@ func TestActionLiveDockerRestart(t *testing.T) {
 			}
 			helperClient, err := launcher.Open(ctx, access.ScopeRequest{Kind: access.ScopeAction, Action: &actionReq}, nil)
 			if err != nil {
-				t.Fatalf("standard Docker helper action scope open (check helper package/sudoers permit %s): %v", helperPath, err)
+				t.Fatalf("standard Docker helper action scope open via installed %s (built PM_HELPER_PATH %s verified identical): %v", acceptanceHelperPath, helperPath, err)
 			}
 			res, err := helperClient.ExecuteAction(ctx)
 			_ = helperClient.Close()

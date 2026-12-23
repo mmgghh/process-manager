@@ -31,8 +31,9 @@ if [[ ! -f "$helper_path" || ! -x "$helper_path" ]]; then
   fail "helper not executable at $helper_path"
 fi
 
-[[ -x /usr/libexec/process-manager/helper ]] ||
-  fail "installed helper package is missing /usr/libexec/process-manager/helper"
+installed_helper_path="/usr/libexec/process-manager/helper"
+[[ -f "$installed_helper_path" && -x "$installed_helper_path" ]] ||
+  fail "installed helper package is missing $installed_helper_path"
 [[ -x /usr/bin/sudo ]] || fail "/usr/bin/sudo is required"
 [[ -f /etc/sudoers.d/process-manager ]] ||
   fail "/etc/sudoers.d/process-manager sudoers conffile is missing"
@@ -50,23 +51,30 @@ command -v python3 >/dev/null 2>&1 ||
 helper_version="$("$helper_path" --version 2>/dev/null | head -n1 || true)"
 [[ "$helper_version" == process-manager-helper* ]] ||
   fail "PM_HELPER_PATH --version did not identify process-manager-helper"
-installed_helper_version="$("/usr/libexec/process-manager/helper" --version 2>/dev/null | head -n1 || true)"
+installed_helper_version="$("$installed_helper_path" --version 2>/dev/null | head -n1 || true)"
 [[ "$installed_helper_version" == process-manager-helper* ]] ||
   fail "installed helper --version did not identify process-manager-helper"
+command -v cmp >/dev/null 2>&1 ||
+  fail "cmp is required to verify PM_HELPER_PATH matches the installed helper"
+if ! cmp -s "$helper_path" "$installed_helper_path"; then
+  fail "PM_HELPER_PATH does not match installed $installed_helper_path"
+fi
 
-# Serving mode must be permitted through the exact no-argument sudo rule for
-# this path, and must refuse an unprivileged caller.
-if "$helper_path" </dev/null >/dev/null 2>&1; then
+# The packaged sudoers rule authorizes only the exact no-argument installed
+# helper path; the built PM_HELPER_PATH artifact was verified byte-identical.
+# Serving mode must be permitted through that rule and refuse an unprivileged
+# caller.
+if "$installed_helper_path" </dev/null >/dev/null 2>&1; then
   fail "unprivileged helper serving mode unexpectedly succeeded"
 fi
-if ! sudo -n -- "$helper_path" </dev/null >/dev/null 2>&1; then
-  fail "sudo -n -- $helper_path failed; check helper package/sudoers match PM_HELPER_PATH"
+if ! sudo -n -- "$installed_helper_path" </dev/null >/dev/null 2>&1; then
+  fail "sudo -n -- $installed_helper_path failed; check helper package/sudoers"
 fi
 
 # Drive two live helper sessions using only a disposable test-created child:
 # 1) a process read scope must reject action.execute;
 # 2) a one-shot action scope must reject reads, then signal TERM exactly once.
-python3 - "$helper_path" <<'PY'
+python3 - "$installed_helper_path" <<'PY'
 import json
 import os
 import select

@@ -91,8 +91,11 @@ Profiles add required gates without changing the underlying evidence:
 - Lifecycle action live gates are explicit opt-ins:
   `PM_TEST_ACTIONS=1` (ordinary-user local process stop and unmanaged restart),
   `PM_TEST_HELPER_ACTIONS=1` with `PM_HELPER_PATH` pointing at the built helper
-  (one-shot helper action scope checks, also exercised by
-  `scripts/tests/helper-actions-smoke.sh`), and the Docker container restart
+  (verified to identify `process-manager-helper` and match the installed
+  `/usr/libexec/process-manager/helper` byte-for-byte; one-shot helper action
+  scope checks invoke the installed path through the exact no-argument sudoers
+  rule and are also exercised by `scripts/tests/helper-actions-smoke.sh`), and
+  the Docker container restart
   check under `PM_TEST_DOCKER_MODE`/`PM_TEST_DOCKER_HOST`. When a gate is
   requested and its prerequisites are missing or mismatched, it fails with a
   concrete prerequisite error instead of skipping. Default fixture runs never
@@ -190,9 +193,10 @@ Two additional opt-in action cells are recorded when evidence is supplied
 - `debian13-actions-local`: Debian 13 ordinary-user local action gate
   (`PM_TEST_ACTIONS=1`), from opt-in `scripts/acceptance.sh` local action gate
   evidence.
-- `debian13-helper-actions`: Debian 13 built helper (`PM_HELPER_PATH`) with
-  controlled sudo (`PM_TEST_HELPER_ACTIONS=1`), from opt-in
-  `scripts/acceptance.sh` or `scripts/tests/helper-actions-smoke.sh` evidence.
+- `debian13-helper-actions`: Debian 13 built helper (`PM_HELPER_PATH` verified
+  identical to installed `/usr/libexec/process-manager/helper`) with controlled
+  sudo (`PM_TEST_HELPER_ACTIONS=1`), from opt-in `scripts/acceptance.sh` or
+  `scripts/tests/helper-actions-smoke.sh` evidence.
 
 The exact Debian 13 + standard Docker combination remains **unverified** unless
 that optional runner is enabled and the job record is present in the release

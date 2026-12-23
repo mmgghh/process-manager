@@ -183,8 +183,9 @@ if (( helper_actions_on )); then
   if [[ ! -f "$helper_actions_path" || ! -x "$helper_actions_path" ]]; then
     fail "PM_HELPER_PATH is not an executable regular file: $helper_actions_path"
   fi
-  [[ -x /usr/libexec/process-manager/helper ]] ||
-    fail "installed /usr/libexec/process-manager/helper is required for PM_TEST_HELPER_ACTIONS=1"
+  helper_actions_installed="/usr/libexec/process-manager/helper"
+  [[ -f "$helper_actions_installed" && -x "$helper_actions_installed" ]] ||
+    fail "installed $helper_actions_installed is required for PM_TEST_HELPER_ACTIONS=1"
   [[ -x /usr/bin/sudo ]] || fail "/usr/bin/sudo is required for the helper action gate"
   [[ -f /etc/sudoers.d/process-manager ]] ||
     fail "/etc/sudoers.d/process-manager sudoers conffile is missing"
@@ -199,11 +200,15 @@ if (( helper_actions_on )); then
   helper_actions_version="$("$helper_actions_path" --version 2>/dev/null | head -n1 || true)"
   [[ "$helper_actions_version" == process-manager-helper* ]] ||
     fail "PM_HELPER_PATH --version did not identify process-manager-helper (got '$helper_actions_version')"
-  installed_helper_version="$("/usr/libexec/process-manager/helper" --version 2>/dev/null | head -n1 || true)"
+  installed_helper_version="$("$helper_actions_installed" --version 2>/dev/null | head -n1 || true)"
   [[ "$installed_helper_version" == process-manager-helper* ]] ||
     fail "installed helper --version did not identify process-manager-helper (got '$installed_helper_version')"
-  if ! sudo -n -- "$helper_actions_path" </dev/null >/dev/null 2>&1; then
-    fail "sudo -n -- $helper_actions_path failed; check helper package/sudoers match PM_HELPER_PATH"
+  command -v cmp >/dev/null 2>&1 || fail "cmp is required to verify PM_HELPER_PATH matches the installed helper"
+  if ! cmp -s "$helper_actions_path" "$helper_actions_installed"; then
+    fail "PM_HELPER_PATH does not match installed $helper_actions_installed"
+  fi
+  if ! sudo -n -- "$helper_actions_installed" </dev/null >/dev/null 2>&1; then
+    fail "sudo -n -- $helper_actions_installed failed; check helper package/sudoers"
   fi
   live_modes+=("helper-actions")
 fi
