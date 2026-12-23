@@ -100,6 +100,9 @@ func TestGetUnitByPIDQueriesSystemAndUserManagers(t *testing.T) {
 	if got.Source != model.UnitSourceSystemd {
 		t.Errorf("source = %q, want systemd", got.Source)
 	}
+	if got.Manager != model.UnitManagerUser {
+		t.Errorf("manager = %q, want user", got.Manager)
+	}
 	if got.Unit != "nginx.service" || got.UnitType != "service" {
 		t.Errorf("unit/type = %q/%q, want nginx.service/service", got.Unit, got.UnitType)
 	}
@@ -120,6 +123,26 @@ func TestGetUnitByPIDQueriesSystemAndUserManagers(t *testing.T) {
 	}
 	if !system.closed || !user.closed {
 		t.Errorf("DBus manager connections not closed: system=%v user=%v", system.closed, user.closed)
+	}
+}
+
+func TestResolverTagsUserManagerMembership(t *testing.T) {
+	system := &fakeManager{unitErr: noSuchProcessError()}
+	user := &fakeManager{unitPath: "/org/freedesktop/systemd1/unit/session_2d1_2escope", mainPID: 4321}
+	resolver := newDBusResolver(&fakeFactory{system: system, user: user}, procfs.Root("testdata/proc"))
+
+	got := resolver.Resolve(context.Background(), 4321)
+	if got.State != model.Measured || got.Source != model.UnitSourceSystemd {
+		t.Fatalf("state/source = %v/%q (%s), want Measured/systemd", got.State, got.Source, got.Reason)
+	}
+	if got.Manager != model.UnitManagerUser {
+		t.Errorf("manager = %q, want user", got.Manager)
+	}
+	if got.Unit != "session-1.scope" || got.UnitType != "scope" {
+		t.Errorf("unit/type = %q/%q, want session-1.scope/scope", got.Unit, got.UnitType)
+	}
+	if got.Relationship != model.UnitRelationshipMember {
+		t.Errorf("relationship = %q, want member", got.Relationship)
 	}
 }
 
@@ -157,6 +180,9 @@ func TestUnitOwnerOnlyWhenMainPIDMatches(t *testing.T) {
 			if got.Source != model.UnitSourceSystemd || got.State != model.Measured {
 				t.Errorf("source/state = %q/%v (%s)", got.Source, got.State, got.Reason)
 			}
+			if got.Manager != model.UnitManagerSystem {
+				t.Errorf("manager = %q, want system", got.Manager)
+			}
 			if got.Relationship == model.UnitRelationshipOwner && got.MainPID != 123 {
 				t.Error("owner relationship without matching MainPID")
 			}
@@ -185,6 +211,9 @@ func TestScopeAndSliceAreMembershipNotServiceOwnership(t *testing.T) {
 			}
 			if got.Relationship != model.UnitRelationshipMember {
 				t.Errorf("relationship = %q, want member for %s", got.Relationship, tc.unitType)
+			}
+			if got.Manager != model.UnitManagerSystem {
+				t.Errorf("manager = %q, want system", got.Manager)
 			}
 			if system.mainCalls != 0 {
 				t.Errorf("MainPID queried %d times on non-service unit", system.mainCalls)
@@ -215,6 +244,9 @@ func TestSystemdUnavailableFallsBackToCgroupLabel(t *testing.T) {
 	if got.Relationship != model.UnitRelationshipMember {
 		t.Errorf("cgroup fallback relationship = %q, want member (not confirmed owner)", got.Relationship)
 	}
+	if got.Manager != "" {
+		t.Errorf("cgroup fallback manager = %q, want empty when no manager identified", got.Manager)
+	}
 	lower := strings.ToLower(got.Reason)
 	if !strings.Contains(lower, "cgroup") || !strings.Contains(lower, "systemd") {
 		t.Errorf("fallback reason = %q, want explicit systemd/cgroup label", got.Reason)
@@ -227,6 +259,9 @@ func TestSystemdUnavailableFallsBackToCgroupLabel(t *testing.T) {
 	if direct.Source != model.UnitSourceCgroup || direct.Unit != "demo.service" || direct.Relationship != model.UnitRelationshipMember {
 		t.Errorf("direct cgroup fallback = %+v", direct)
 	}
+	if direct.Manager != "" {
+		t.Errorf("direct cgroup fallback manager = %q, want empty", direct.Manager)
+	}
 }
 
 func TestSystemdResolverPropagatesNoUnitIntoLabeledFallback(t *testing.T) {
@@ -236,6 +271,9 @@ func TestSystemdResolverPropagatesNoUnitIntoLabeledFallback(t *testing.T) {
 	got := resolver.Resolve(context.Background(), 100)
 	if got.Source != model.UnitSourceCgroup || got.Relationship == model.UnitRelationshipOwner {
 		t.Errorf("no-unit fallback = %+v", got)
+	}
+	if got.Manager != "" {
+		t.Errorf("no-unit fallback manager = %q, want empty", got.Manager)
 	}
 	if !strings.Contains(strings.ToLower(got.Reason), "cgroup") {
 		t.Errorf("no-unit fallback reason = %q, want cgroup label", got.Reason)

@@ -89,6 +89,9 @@ func TestCgroupFallbackParsesHierarchy(t *testing.T) {
 			if got.Source != model.UnitSourceCgroup {
 				t.Errorf("source = %q, want cgroup", got.Source)
 			}
+			if got.Manager != "" {
+				t.Errorf("manager = %q, want empty", got.Manager)
+			}
 			if tc.wantState == model.Measured && got.Relationship != model.UnitRelationshipMember {
 				t.Errorf("relationship = %q, want member", got.Relationship)
 			}

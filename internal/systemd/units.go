@@ -64,7 +64,7 @@ func (r *dbusResolver) Resolve(ctx context.Context, pid int) model.UnitMembershi
 	if err != nil {
 		systemErr = err
 	} else {
-		membership, resolveErr := resolveWithManager(ctx, system, pid)
+		membership, resolveErr := resolveWithManager(ctx, system, pid, model.UnitManagerSystem)
 		_ = system.Close()
 		if resolveErr == nil {
 			systemMembership = &membership
@@ -80,7 +80,7 @@ func (r *dbusResolver) Resolve(ctx context.Context, pid int) model.UnitMembershi
 	if err != nil {
 		userErr = err
 	} else {
-		membership, resolveErr := resolveWithManager(ctx, user, pid)
+		membership, resolveErr := resolveWithManager(ctx, user, pid, model.UnitManagerUser)
 		_ = user.Close()
 		if resolveErr == nil {
 			userMembership = &membership
@@ -114,7 +114,7 @@ func (r *dbusResolver) Resolve(ctx context.Context, pid int) model.UnitMembershi
 	return r.resolveCgroup(ctx, pid, prefix)
 }
 
-func resolveWithManager(ctx context.Context, mgr dbusManager, pid int) (model.UnitMembership, error) {
+func resolveWithManager(ctx context.Context, mgr dbusManager, pid int, manager model.UnitManager) (model.UnitMembership, error) {
 	path, err := mgr.GetUnitByPID(ctx, pid)
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
@@ -132,6 +132,7 @@ func resolveWithManager(ctx context.Context, mgr dbusManager, pid int) (model.Un
 	membership := model.UnitMembership{
 		State:        model.Measured,
 		Source:       model.UnitSourceSystemd,
+		Manager:      manager,
 		Unit:         unit,
 		UnitType:     unitType,
 		Relationship: model.UnitRelationshipMember,

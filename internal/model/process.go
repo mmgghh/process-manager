@@ -74,6 +74,19 @@ const (
 	UnitRelationshipOwner   UnitRelationship = "owner"
 )
 
+// UnitManager identifies which systemd manager owns a unit.
+type UnitManager string
+
+const (
+	UnitManagerSystem UnitManager = "system"
+	UnitManagerUser   UnitManager = "user"
+)
+
+// Valid reports whether m is a known unit manager.
+func (m UnitManager) Valid() bool {
+	return m == UnitManagerSystem || m == UnitManagerUser
+}
+
 const (
 	UnitSourceSystemd = "systemd"
 	UnitSourceCgroup  = "cgroup"
@@ -88,6 +101,7 @@ type UnitMembership struct {
 	Relationship UnitRelationship
 	MainPID      int
 	Source       string
+	Manager      UnitManager
 }
 
 // Process contains the lightweight per-row process fields.
