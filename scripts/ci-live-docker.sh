@@ -145,10 +145,24 @@ if [[ -z "$env_id" ]]; then
     env_id="ubuntu-standard-docker"
   fi
 fi
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$PWD" "$1" ;;
+  esac
+}
+
+out_dir="$(abs_path "$out_dir")"
 metadata_out="${metadata_out:-$out_dir/metadata.json}"
+metadata_out="$(abs_path "$metadata_out")"
 json_out="${json_out:-$out_dir/acceptance.json}"
-tracking_file="${PM_CI_CONTAINER_LOG:-$out_dir/containers-${run_id}.tsv}"
-mkdir -p "$out_dir" "$(dirname "$metadata_out")" "$(dirname "$json_out")"
+json_out="$(abs_path "$json_out")"
+if [[ -n "${PM_CI_CONTAINER_LOG:-}" ]]; then
+  tracking_file="$(abs_path "$PM_CI_CONTAINER_LOG")"
+else
+  tracking_file="$out_dir/containers-${run_id}.tsv"
+fi
+mkdir -p "$out_dir" "$(dirname "$metadata_out")" "$(dirname "$json_out")" "$(dirname "$tracking_file")"
 
 command -v "$docker_bin" >/dev/null 2>&1 || fail "Docker CLI '$docker_bin' not found"
 [[ -f "$acceptance_sh" ]] || fail "acceptance script not found: $acceptance_sh"

@@ -592,10 +592,10 @@ chmod +x "$live_fx/fakebin/docker"
 cat >"$live_fx/scripts/acceptance.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-printf 'acceptance mode=%s host=%s run=%s capture=%s helper=%s image=%s json=%s\n' \
+printf 'acceptance mode=%s host=%s run=%s capture=%s helper=%s image=%s json=%s container_log=%s\n' \
   "${PM_TEST_DOCKER_MODE:-}" "${PM_TEST_DOCKER_HOST:-}" "${PM_TEST_RUN_ID:-}" \
   "${PM_TEST_CAPTURE:-0}" "${PM_TEST_HELPER:-0}" "${PM_TEST_DOCKER_IMAGE:-}" \
-  "${PM_ACCEPTANCE_JSON_OUT:-}" >>"$FAKE_ACCEPT_LOG"
+  "${PM_ACCEPTANCE_JSON_OUT:-}" "${PM_TEST_CONTAINER_LOG:-}" >>"$FAKE_ACCEPT_LOG"
 mkdir -p "$(dirname "$PM_ACCEPTANCE_JSON_OUT")"
 cat >"$PM_ACCEPTANCE_JSON_OUT" <<'JSON'
 {"Action":"run","Package":"tests/acceptance","Test":"TestDockerLiveModeAssertionsWorkloadAndCleanup"}
@@ -716,6 +716,41 @@ assert_contains "$live_accept_log" "capture=1 helper=1"
 assert_json "$live_out/metadata.json" 'any(c["id"] == "debian13-rootless-docker" and c["status"] == "passed" for c in data["environments"])'
 assert_json "$live_out/metadata.json" 'any(c["id"] == "debian13-helper-live" and c["status"] == "passed" for c in data["environments"])'
 assert_json "$live_out/metadata.json" 'any(c["id"] == "debian13-live-capture" and c["status"] == "passed" for c in data["environments"])'
+
+# Relative --out-dir must be converted to absolute paths before exporting them
+# to acceptance tests (go test runs with the package directory as its cwd).
+relative_live_dir="$live_fx/relative-out"
+relative_accept_log="$tmp_dir/live-relative-acceptance.log"
+relative_docker_log="$tmp_dir/live-relative-docker.log"
+relative_state="$tmp_dir/live-relative-state.txt"
+mkdir -p "$tmp_dir"
+: >"$relative_accept_log"
+: >"$relative_docker_log"
+printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb unrelated-run\n' >"$relative_state"
+set +e
+(
+  cd "$live_fx"
+  env PATH="$live_fx/fakebin:$PATH" \
+    PM_CI_ACCEPTANCE_SH="$live_fx/scripts/acceptance.sh" \
+    PM_CI_RUN_ID="relative-out-run" \
+    FAKE_DOCKER_LOG="$relative_docker_log" \
+    FAKE_DOCKER_STATE="$relative_state" \
+    FAKE_ACCEPT_LOG="$relative_accept_log" \
+    bash "$live_fx/scripts/ci-live-docker.sh" \
+    --socket "$live_fx/docker.sock" \
+    --out-dir relative-out \
+    --image python:3.12-slim \
+    --mode standard \
+    --env-id ubuntu-standard-docker >"$tmp_dir/live-relative.out" 2>&1
+)
+relative_live_rc=$?
+set -e
+[[ "$relative_live_rc" -eq 0 ]] || fail "ci-live-docker relative out-dir exited $relative_live_rc: $(cat "$tmp_dir/live-relative.out")"
+assert_contains "$relative_accept_log" "json=$relative_live_dir/acceptance.json"
+assert_contains "$relative_accept_log" "container_log=$relative_live_dir/containers-relative-out-run.tsv"
+[[ -f "$relative_live_dir/metadata.json" ]] || fail "ci-live-docker relative out-dir did not write metadata"
+[[ -f "$relative_live_dir/acceptance.json" ]] || fail "ci-live-docker relative out-dir did not write acceptance JSON"
+pass "ci-live-docker normalizes relative output paths to absolute"
 
 # Signal path: TERM must terminate acceptance, remove the tracked exact ID, and
 # still write metadata.

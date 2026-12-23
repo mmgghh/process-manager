@@ -241,7 +241,17 @@ helper_version="$(/usr/libexec/process-manager/helper --version)"
 [[ "$helper_version" == *"process-manager-helper"* && "$helper_version" == *"$version"* ]] ||
   fail "helper --version output unexpected: $helper_version"
 set +e
-/usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_control/helper.err"
+if [[ "$(id -u)" -eq 0 ]]; then
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u nobody -- /usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_control/helper.err"
+  elif command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid=nobody --regid=nogroup --clear-groups -- /usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_control/helper.err"
+  else
+    fail "cannot run helper as an unprivileged user for smoke check"
+  fi
+else
+  /usr/libexec/process-manager/helper </dev/null >/dev/null 2>"$tmp_control/helper.err"
+fi
 helper_rc=$?
 set -e
 [[ "$helper_rc" -ne 0 ]] || fail "non-root helper serving mode unexpectedly succeeded"

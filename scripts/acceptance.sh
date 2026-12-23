@@ -21,8 +21,21 @@ is_on() {
 go_bin="${GO:-go}"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.0}"
 
+abs_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$PWD" "$1" ;;
+  esac
+}
+
 json_out="${PM_ACCEPTANCE_JSON_OUT:-}"
 metadata_out="${PM_ACCEPTANCE_METADATA_OUT:-}"
+if [[ -n "$json_out" ]]; then
+  json_out="$(abs_path "$json_out")"
+fi
+if [[ -n "$metadata_out" ]]; then
+  metadata_out="$(abs_path "$metadata_out")"
+fi
 
 docker_mode="${PM_TEST_DOCKER_MODE:-}"
 docker_host="${PM_TEST_DOCKER_HOST:-}"
