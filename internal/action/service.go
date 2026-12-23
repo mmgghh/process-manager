@@ -36,6 +36,7 @@ type Options struct {
 	ReadUID            func(procfs.Root, int) (uint32, model.DataState, string)
 	UnitRestarter      UnitRestarter
 	ContainerRestarter func(model.DockerEngine) docker.ActionRestarter
+	Unmanaged          UnmanagedLauncher
 }
 
 // Service executes local actions without invoking the elevated helper.
@@ -50,6 +51,7 @@ type Service struct {
 	readUID            func(procfs.Root, int) (uint32, model.DataState, string)
 	unitRestarter      UnitRestarter
 	containerRestarter func(model.DockerEngine) docker.ActionRestarter
+	unmanaged          UnmanagedLauncher
 }
 
 func defaultEUID() uint32 {
@@ -87,6 +89,9 @@ func NewService(opts Options) *Service {
 	if opts.ReadUID == nil {
 		opts.ReadUID = processctl.ReadEffectiveUID
 	}
+	if opts.Unmanaged == nil {
+		opts.Unmanaged = OSUnmanagedLauncher{}
+	}
 	return &Service{
 		root:               opts.Root,
 		now:                opts.Now,
@@ -98,6 +103,7 @@ func NewService(opts Options) *Service {
 		readUID:            opts.ReadUID,
 		unitRestarter:      opts.UnitRestarter,
 		containerRestarter: opts.ContainerRestarter,
+		unmanaged:          opts.Unmanaged,
 	}
 }
 
@@ -107,6 +113,18 @@ func NewService(opts Options) *Service {
 func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.ActionResult, error) {
 	if s == nil {
 		return model.ActionResult{}, errors.New("action: nil service")
+	}
+	if req.Kind == model.ActionRestartUnmanaged {
+		switch req.Elevation {
+		case model.ActionElevationHelper:
+			return s.failure(model.ActionRestartUnmanaged, model.Denied, "helper elevation required"), nil
+		case model.ActionElevationLocal:
+			if req.Unmanaged != nil && req.Process == nil && req.Unit == nil && req.Container == nil {
+				if err := req.Unmanaged.Validate(); err != nil {
+					return s.failure(model.ActionRestartUnmanaged, model.Denied, "invalid unmanaged target"), nil
+				}
+			}
+		}
 	}
 	if err := req.Validate(); err != nil {
 		return model.ActionResult{}, err
@@ -122,6 +140,8 @@ func (s *Service) Execute(ctx context.Context, req model.ActionRequest) (model.A
 		return s.executeUnitRestart(ctx, *req.Unit), nil
 	case model.ActionRestartContainer:
 		return s.executeContainerRestart(ctx, *req.Container), nil
+	case model.ActionRestartUnmanaged:
+		return s.executeUnmanagedRestart(ctx, *req.Unmanaged), nil
 	case model.ActionSignalProcess:
 	default:
 		return model.ActionResult{}, fmt.Errorf("action: unsupported action kind")

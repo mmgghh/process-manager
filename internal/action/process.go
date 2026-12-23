@@ -88,30 +88,8 @@ func ProcessSignal(ctx context.Context, target model.ProcessTarget, fd PIDFD, op
 		return fail(model.Exited, "process exited")
 	}
 
-	current, err := opts.Root.ReadProcessID(target.Process.PID)
-	if err != nil {
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			return fail(model.Exited, "process exited")
-		case errors.Is(err, fs.ErrPermission):
-			return fail(model.Denied, "permission denied")
-		default:
-			return fail(model.Incomplete, "process identity unavailable")
-		}
-	}
-	if !current.Equal(target.Process) {
-		return fail(model.Exited, "process identity mismatch")
-	}
-
-	uid, state, reason := opts.ReadUID(opts.Root, target.Process.PID)
-	if state != model.Measured {
-		if !state.Valid() {
-			state = model.Incomplete
-		}
-		return fail(state, nonEmptyReason(reason, uidFailureReason(state)))
-	}
-	if uid != target.UID {
-		return fail(model.Denied, "uid mismatch")
+	if state, reason := verifyOwnedPinnedProcess(opts.Root, target.Process, target.UID, opts.ReadUID); state != model.Measured {
+		return fail(state, reason)
 	}
 	if ctx.Err() != nil {
 		return fail(model.Incomplete, "cancelled")
@@ -121,14 +99,8 @@ func ProcessSignal(ctx context.Context, target model.ProcessTarget, fd PIDFD, op
 	}
 
 	if err := fd.SendSignal(sig); err != nil {
-		switch {
-		case errors.Is(err, processctl.ErrPermission), errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
-			return fail(model.Denied, "permission denied")
-		case errors.Is(err, processctl.ErrProcessExited), errors.Is(err, unix.ESRCH):
-			return fail(model.Exited, "process exited")
-		default:
-			return fail(model.Incomplete, "signal failed")
-		}
+		state, reason := signalSendFailure(err)
+		return fail(state, reason)
 	}
 
 	observedAt := now()
@@ -143,7 +115,41 @@ func ProcessSignal(ctx context.Context, target model.ProcessTarget, fd PIDFD, op
 			ObservedAt: observedAt,
 		},
 	}
-	return observeSignalPostcondition(ctx, target.Process, opts, result)
+	outcome := observePresenceUntilExit(ctx, target.Process, opts)
+	if outcome.cancelled {
+		observedAt := outcome.cancelledAt
+		if observedAt.IsZero() {
+			observedAt = opts.Now()
+		}
+		result.State = model.Incomplete
+		result.Reason = "cancelled"
+		result.ObservedAt = observedAt
+		result.Presence = model.ProcessPresence{
+			State:      model.Incomplete,
+			Reason:     "cancelled",
+			ObservedAt: observedAt,
+		}
+		return result
+	}
+	result.ObservedAt = outcome.presence.ObservedAt
+	result.Presence = outcome.presence
+	if outcome.confirmedAbsent {
+		result.State = model.Measured
+		if outcome.presence.Present != nil {
+			result.Reason = "successor observed"
+		} else {
+			result.Reason = ""
+		}
+		return result
+	}
+	if outcome.presence.State == model.Measured {
+		result.State = model.Measured
+		result.Reason = "still present at deadline"
+	} else {
+		result.State = outcome.presence.State
+		result.Reason = nonEmptyReason(outcome.presence.Reason, "observation incomplete")
+	}
+	return result
 }
 
 func signalForName(name model.SignalName) (unix.Signal, bool) {
@@ -202,34 +208,65 @@ func RejectedResult(kind model.ActionKind, state model.DataState, reason string,
 	}
 }
 
-func observeSignalPostcondition(ctx context.Context, original model.ProcessID, opts SignalOptions, result model.ActionResult) model.ActionResult {
-	deadline := time.Now().Add(opts.ObserveTimeout)
-	incomplete := func(observedAt time.Time) model.ActionResult {
-		if observedAt.IsZero() {
-			observedAt = opts.Now()
+func verifyOwnedPinnedProcess(root procfs.Root, original model.ProcessID, expectedUID uint32, readUID func(procfs.Root, int) (uint32, model.DataState, string)) (model.DataState, string) {
+	current, err := root.ReadProcessID(original.PID)
+	if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return model.Exited, "process exited"
+		case errors.Is(err, fs.ErrPermission):
+			return model.Denied, "permission denied"
+		default:
+			return model.Incomplete, "process identity unavailable"
 		}
-		result.State = model.Incomplete
-		result.Reason = "cancelled"
-		result.ObservedAt = observedAt
-		result.Presence = model.ProcessPresence{
-			State:      model.Incomplete,
-			Reason:     "cancelled",
-			ObservedAt: observedAt,
-		}
-		return result
 	}
+	if !current.Equal(original) {
+		return model.Exited, "process identity mismatch"
+	}
+	uid, state, reason := readUID(root, original.PID)
+	if state != model.Measured {
+		if !state.Valid() {
+			state = model.Incomplete
+		}
+		return state, nonEmptyReason(reason, uidFailureReason(state))
+	}
+	if uid != expectedUID {
+		return model.Denied, "uid mismatch"
+	}
+	return model.Measured, ""
+}
 
+func signalSendFailure(err error) (model.DataState, string) {
+	switch {
+	case errors.Is(err, processctl.ErrPermission), errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
+		return model.Denied, "permission denied"
+	case errors.Is(err, processctl.ErrProcessExited), errors.Is(err, unix.ESRCH):
+		return model.Exited, "process exited"
+	default:
+		return model.Incomplete, "signal failed"
+	}
+}
+
+type presenceObservation struct {
+	presence        model.ProcessPresence
+	confirmedAbsent bool
+	cancelled       bool
+	cancelledAt     time.Time
+}
+
+func observePresenceUntilExit(ctx context.Context, original model.ProcessID, opts SignalOptions) presenceObservation {
+	deadline := time.Now().Add(opts.ObserveTimeout)
 	var last model.ProcessPresence
 	for {
 		if ctx.Err() != nil {
-			return incomplete(opts.Now())
+			return presenceObservation{cancelled: true, cancelledAt: opts.Now()}
 		}
 		presence := opts.Observe(ctx, opts.Root, original.PID, original.BootID)
 		if presence.ObservedAt.IsZero() {
 			presence.ObservedAt = opts.Now()
 		}
 		if ctx.Err() != nil {
-			return incomplete(presence.ObservedAt)
+			return presenceObservation{cancelled: true, cancelledAt: presence.ObservedAt}
 		}
 		if err := presence.Validate(); err != nil {
 			presence = model.ProcessPresence{
@@ -240,34 +277,13 @@ func observeSignalPostcondition(ctx context.Context, original model.ProcessID, o
 		}
 		last = presence
 
-		if presence.State == model.Measured {
-			switch {
-			case presence.Present == nil:
-				result.State = model.Measured
-				result.Reason = ""
-				result.ObservedAt = presence.ObservedAt
-				result.Presence = presence
-				return result
-			case !presence.Present.Equal(original):
-				result.State = model.Measured
-				result.Reason = "successor observed"
-				result.ObservedAt = presence.ObservedAt
-				result.Presence = presence
-				return result
-			}
+		if presence.State == model.Measured &&
+			(presence.Present == nil || !presence.Present.Equal(original)) {
+			return presenceObservation{presence: presence, confirmedAbsent: true}
 		}
 
 		if !time.Now().Before(deadline) {
-			result.ObservedAt = last.ObservedAt
-			result.Presence = last
-			if last.State == model.Measured {
-				result.State = model.Measured
-				result.Reason = "still present at deadline"
-			} else {
-				result.State = last.State
-				result.Reason = nonEmptyReason(last.Reason, "observation incomplete")
-			}
-			return result
+			return presenceObservation{presence: last}
 		}
 
 		wait := opts.PollInterval
@@ -281,7 +297,7 @@ func observeSignalPostcondition(ctx context.Context, original model.ProcessID, o
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return incomplete(opts.Now())
+			return presenceObservation{cancelled: true, cancelledAt: opts.Now()}
 		case <-timer.C:
 		}
 	}
