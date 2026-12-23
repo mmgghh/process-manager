@@ -1067,3 +1067,164 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+func TestActionProcessLensContainerRestartPlan(t *testing.T) {
+	containerID := "6666666666666666666666666666666666666666666666666666666666666666"
+	proc := actionTestProc(240, "container-init", actionTestOperatorUID)
+	proc.ContainerID = containerID
+	container := actionTestContainer(containerID, "web", proc.ID.PID)
+	app := newActionTestApp(t, 140, 45, access.NewFakeLauncher(access.FakeAllow), nil, proc)
+	actionInjectContainer(t, app, container, model.DockerModeRootless)
+	av := actionOpenChoose(t, app)
+	found := false
+	for _, item := range av.Plan.Items {
+		if item.Kind == model.ActionRestartContainer {
+			found = true
+			if item.Elevation != model.ActionElevationLocal {
+				t.Fatalf("rootless container elevation = %q, want local", item.Elevation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("process-lens complete container scope missing RestartContainer item: %+v", av.Plan)
+	}
+	for _, unavailable := range av.Plan.Unavailable {
+		if unavailable.Kind == model.ActionRestartContainer && unavailable.Reason == "complete container target required" {
+			t.Fatalf("process-lens plan kept misleading container unavailable row: %+v", av.Plan.Unavailable)
+		}
+	}
+	_, text := renderText(app, 140, 45)
+	lower := strings.ToLower(text)
+	if !strings.Contains(lower, "10s") || !strings.Contains(lower, "grace") {
+		t.Fatalf("process-lens complete container plan missing Docker warning:\n%s", text)
+	}
+
+	// Select Restart container (item 2 after Stop process) and confirm locally.
+	pressKey(app, KeyDown)
+	if got := app.Action().Selected; got != 1 {
+		t.Fatalf("selected item = %d, want container restart index 1", got)
+	}
+	pressKey(app, KeyEnter)
+	req := app.Action().Request
+	if app.Action().Phase != ActionConfirm || req.Kind != model.ActionRestartContainer ||
+		req.Elevation != model.ActionElevationLocal || req.Container == nil {
+		t.Fatalf("container confirm state = %+v", app.Action())
+	}
+	if req.Container.ContainerID != containerID ||
+		req.Container.EngineSocket != "/run/user/1000/docker.sock" ||
+		req.Container.InitProcess == nil || *req.Container.InitProcess != proc.ID ||
+		req.Container.CgroupID != container.CgroupID || req.Container.NetNSInode != container.NetNSInode ||
+		!req.Container.StartedAt.Equal(container.StartedAt) {
+		t.Fatalf("pinned container target = %+v", req.Container)
+	}
+	effects := pressKey(app, KeyEnter)
+	if !hasEffect[ActionExecuteEffect](effects) {
+		t.Fatalf("local container confirm did not emit execute effect: %#v", effects)
+	}
+
+	// System Docker mode uses helper elevation.
+	sysApp := newActionTestApp(t, 140, 45, access.NewFakeLauncher(access.FakeAllow), nil, proc)
+	actionInjectContainer(t, sysApp, container, model.DockerModeSystem)
+	sysAv := actionOpenChoose(t, sysApp)
+	found = false
+	for _, item := range sysAv.Plan.Items {
+		if item.Kind == model.ActionRestartContainer {
+			found = true
+			if item.Elevation != model.ActionElevationHelper {
+				t.Fatalf("system container elevation = %q, want helper", item.Elevation)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("system-mode container restart missing: %+v", sysAv.Plan)
+	}
+}
+
+func TestActionProcessLensIncompleteContainerScopeSuppressed(t *testing.T) {
+	containerID := "7777777777777777777777777777777777777777777777777777777777777777"
+	proc := actionTestProc(241, "incomplete-container-init", actionTestOperatorUID)
+	proc.ContainerID = containerID
+	container := actionTestContainer(containerID, "web", proc.ID.PID)
+	container.CgroupID = 0 // incomplete scope: must not guess identity fields
+	app := newActionTestApp(t, 140, 45, nil, nil, proc)
+	actionInjectContainer(t, app, container, model.DockerModeRootless)
+	av := actionOpenChoose(t, app)
+	for _, item := range av.Plan.Items {
+		if item.Kind == model.ActionRestartContainer {
+			t.Fatalf("incomplete container scope offered container restart: %+v", item)
+		}
+	}
+	for _, unavailable := range av.Plan.Unavailable {
+		if unavailable.Kind == model.ActionRestartContainer {
+			t.Fatalf("process-lens incomplete scope kept misleading unavailable row: %+v", unavailable)
+		}
+	}
+	hasSignal := false
+	for _, item := range av.Plan.Items {
+		if item.Kind == model.ActionSignalProcess {
+			hasSignal = true
+		}
+	}
+	if !hasSignal {
+		t.Fatalf("signal action missing for process with incomplete container scope: %+v", av.Plan)
+	}
+	_, text := renderText(app, 140, 45)
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "complete container target required") {
+		t.Fatalf("misleading container unavailable row rendered:\n%s", text)
+	}
+	if strings.Contains(lower, "container restart stops all processes") {
+		t.Fatalf("misleading Docker restart warning rendered for incomplete scope:\n%s", text)
+	}
+}
+
+func TestActionConfigAllowsRuneQAndCtrlCQuits(t *testing.T) {
+	proc := actionTestProc(250, "q-proc", actionTestOperatorUID)
+	proc.Exe = measured("/usr/bin/qemu")
+	app := newActionTestApp(t, 140, 45, nil, nil, proc)
+	actionOpenChoose(t, app)
+	pressKey(app, KeyDown)
+	pressKey(app, KeyEnter)
+	if app.Action().Phase != ActionConfigUnmanaged {
+		t.Fatalf("phase = %v, want ActionConfigUnmanaged", app.Action().Phase)
+	}
+	// Executable field accepts q instead of quitting.
+	for _, r := range "qemu-arg" {
+		effects := pressRune(app, r)
+		if hasEffect[QuitEffect](effects) || hasEffect[ActionExecuteEffect](effects) {
+			t.Fatalf("typing %q in executable field emitted quit/execute: %#v", r, effects)
+		}
+	}
+	if !app.Action().Open || !strings.HasSuffix(app.Action().UnmanagedExecutable, "qemu-arg") {
+		t.Fatalf("executable field after typing = %+v", app.Action())
+	}
+	// Arguments field also accepts q (for example --quiet).
+	pressKey(app, KeyTab)
+	pressKey(app, KeyTab)
+	for _, r := range "--quiet" {
+		effects := pressRune(app, r)
+		if hasEffect[QuitEffect](effects) {
+			t.Fatalf("typing %q in args field quit: %#v", r, effects)
+		}
+	}
+	if app.Action().UnmanagedArgs != "--quiet" {
+		t.Fatalf("args field = %q, want --quiet", app.Action().UnmanagedArgs)
+	}
+	_, text := renderText(app, 140, 45)
+	if !strings.Contains(strings.ToLower(text), "ctrl-c quit") {
+		t.Fatalf("config footer missing Ctrl-C quit:\n%s", text)
+	}
+	// Backspace/Delete still edit text fields.
+	pressKey(app, KeyBackspace)
+	if app.Action().UnmanagedArgs != "--quie" {
+		t.Fatalf("Backspace edit = %q", app.Action().UnmanagedArgs)
+	}
+	pressKey(app, KeyDelete)
+	if app.Action().UnmanagedArgs != "--qui" {
+		t.Fatalf("Delete edit = %q", app.Action().UnmanagedArgs)
+	}
+	effects := pressKey(app, KeyCtrlC)
+	if !hasEffect[QuitEffect](effects) || app.Action().Open {
+		t.Fatalf("Ctrl-C did not quit/close config: effects=%#v action=%+v", effects, app.Action())
+	}
+}

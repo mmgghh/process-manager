@@ -133,7 +133,7 @@ func (a *App) renderAction(dst *Surface) {
 		if a.action.Error != "" {
 			draw(" Error: "+a.action.Error, theme.Warning, 3)
 		}
-		footer = " Tab/arrows field · type edit · Backspace/Delete erase · Enter review · Esc cancel · q quit"
+		footer = " Tab/arrows field · type edit · Backspace/Delete erase · Enter review · Esc cancel · Ctrl-C quit"
 
 	case ActionConfirm:
 		draw(" Action confirmation · "+actionRequestKindLabel(a.action.Request)+" · "+actionRequestElevationLabel(a.action.Request, a.launcher), theme.Accent, 2)
@@ -205,7 +205,7 @@ func (a *App) actionWarnings() []string {
 		warnings = append(warnings,
 			"container main process — stopping or restarting it affects all processes in the container/PID namespace.")
 	}
-	if a.actionHasContainer {
+	if a.actionHasContainer && (a.actionContainerOverlay || a.actionContainerComplete) {
 		warnings = append(warnings,
 			"Container restart stops all processes in the container; fixed 10s grace (Docker restart t=10).")
 	}

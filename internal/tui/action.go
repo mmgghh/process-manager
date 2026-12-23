@@ -162,6 +162,26 @@ func (a *App) planHasElevation(elev model.ActionElevation) bool {
 	return false
 }
 
+func (a *App) actionContainerPlanInput(container model.Container) (model.ContainerTarget, string, model.DockerMode, bool) {
+	scope := containerScopeForContainer(a, container)
+	if err := scope.Validate(); err != nil {
+		return model.ContainerTarget{}, "", "", false
+	}
+	initProcess := scope.InitProcess
+	target := model.ContainerTarget{
+		EngineSocket: scope.EngineSocket,
+		ContainerID:  scope.ContainerID,
+		StartedAt:    scope.StartedAt,
+		InitProcess:  &initProcess,
+		CgroupID:     scope.CgroupID,
+		NetNSInode:   scope.NetNSInode,
+	}
+	if err := target.Validate(); err != nil {
+		return model.ContainerTarget{}, "", "", false
+	}
+	return target, scope.EngineSocket, a.containers.Engine.Mode, true
+}
+
 func (a *App) actionIsContainerMainProcess() bool {
 	if !a.actionHasProcess || !a.actionHasContainer {
 		return false
@@ -198,38 +218,31 @@ func (a *App) openActionModal() []Effect {
 			a.dirty = true
 			return nil
 		}
-		scope := containerScopeForContainer(a, container)
-		var initProcess *model.ProcessID
-		if !scope.InitProcess.IsZero() {
-			id := scope.InitProcess
-			initProcess = &id
-		}
-		target := model.ContainerTarget{
-			EngineSocket: scope.EngineSocket,
-			ContainerID:  scope.ContainerID,
-			StartedAt:    scope.StartedAt,
-			InitProcess:  initProcess,
-			CgroupID:     scope.CgroupID,
-			NetNSInode:   scope.NetNSInode,
-		}
 		containerCopy := container
 		input.Container = &containerCopy
-		input.ContainerTarget = &target
-		input.EngineSocket = scope.EngineSocket
-		input.DockerMode = a.containers.Engine.Mode
-
 		a.actionContainer = containerCopy
-		a.actionContainerTarget = target
 		a.actionHasContainer = true
 		a.actionContainerOverlay = true
+		target, engineSocket, dockerMode, complete := a.actionContainerPlanInput(container)
+		if complete {
+			input.ContainerTarget = &target
+			input.EngineSocket = engineSocket
+			input.DockerMode = dockerMode
+			a.actionContainerTarget = target
+			a.actionContainerComplete = true
+		}
 
 		name := container.Name
 		if name == "" {
 			name = shortContainerID(container.ID)
 		}
+		engineSocketDisplay := a.containers.Engine.SocketPath
+		if complete {
+			engineSocketDisplay = engineSocket
+		}
 		targetLabel = fmt.Sprintf("container %s (%s)", name, shortContainerID(container.ID))
 		targetIdentity = fmt.Sprintf("container %s · engine %s · started %s · host PID %d",
-			container.ID, scope.EngineSocket, container.StartedAt.UTC().Format("2006-01-02 15:04:05"), container.HostPID)
+			container.ID, engineSocketDisplay, container.StartedAt.UTC().Format("2006-01-02 15:04:05"), container.HostPID)
 		scopeLine = fmt.Sprintf("container network namespace · cgroup %d · netns %d · fixed 10s restart grace",
 			container.CgroupID, container.NetNSInode)
 		targetKey = "container:" + strings.ToLower(a.containerOpenID)
@@ -249,6 +262,14 @@ func (a *App) openActionModal() []Effect {
 			input.Container = &containerCopy
 			a.actionContainer = containerCopy
 			a.actionHasContainer = true
+			target, engineSocket, dockerMode, complete := a.actionContainerPlanInput(container)
+			if complete {
+				input.ContainerTarget = &target
+				input.EngineSocket = engineSocket
+				input.DockerMode = dockerMode
+				a.actionContainerTarget = target
+				a.actionContainerComplete = true
+			}
 		}
 		targetLabel = fmt.Sprintf("process PID %d %s", proc.ID.PID, displayProcName(proc))
 		targetIdentity = fmt.Sprintf("process PID %d · boot %s · start %d · effective UID %d",
@@ -257,6 +278,9 @@ func (a *App) openActionModal() []Effect {
 		targetKey = fmt.Sprintf("process:%s:%d:%d", proc.ID.BootID, proc.ID.PID, proc.ID.StartTicks)
 	}
 	plan := action.BuildPlan(input)
+	if !a.containerOpen && a.actionHasContainer && !a.actionContainerComplete {
+		plan.Unavailable = filterActionUnavailable(plan.Unavailable, model.ActionRestartContainer)
+	}
 	a.action = ActionView{
 		Open:           true,
 		Phase:          ActionChoose,
@@ -274,6 +298,20 @@ func (a *App) openActionModal() []Effect {
 	return nil
 }
 
+func filterActionUnavailable(unavailable []action.UnavailableAction, kind model.ActionKind) []action.UnavailableAction {
+	if len(unavailable) == 0 {
+		return unavailable
+	}
+	out := make([]action.UnavailableAction, 0, len(unavailable))
+	for _, entry := range unavailable {
+		if entry.Kind == kind {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (a *App) resetActionTarget() {
 	a.actionExecutionPending = false
 	a.actionTargetKey = ""
@@ -283,6 +321,7 @@ func (a *App) resetActionTarget() {
 	a.actionContainerTarget = model.ContainerTarget{}
 	a.actionHasContainer = false
 	a.actionContainerOverlay = false
+	a.actionContainerComplete = false
 }
 
 func (a *App) actionTargetKeyNow() string {
@@ -476,7 +515,7 @@ func (a *App) handleActionKey(ev KeyEvent) []Effect {
 		a.closeAll("quit")
 		return []Effect{QuitEffect{}}
 	}
-	if ev.Key == KeyRune && ev.Rune == 'q' {
+	if ev.Key == KeyRune && ev.Rune == 'q' && a.action.Phase != ActionConfigUnmanaged {
 		a.closeAll("quit")
 		return []Effect{QuitEffect{}}
 	}

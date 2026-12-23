@@ -198,15 +198,16 @@ type App struct {
 	operatorUID uint32
 	action      ActionView
 
-	actionGen              uint64
-	actionExecutionPending bool
-	actionTargetKey        string
-	actionProcess          model.Process
-	actionHasProcess       bool
-	actionContainer        model.Container
-	actionContainerTarget  model.ContainerTarget
-	actionHasContainer     bool
-	actionContainerOverlay bool
+	actionGen               uint64
+	actionExecutionPending  bool
+	actionTargetKey         string
+	actionProcess           model.Process
+	actionHasProcess        bool
+	actionContainer         model.Container
+	actionContainerTarget   model.ContainerTarget
+	actionHasContainer      bool
+	actionContainerOverlay  bool
+	actionContainerComplete bool
 
 	inputMode   InputMode
 	searchField int
