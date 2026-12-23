@@ -18,6 +18,7 @@ import (
 	"github.com/mmgghh/process-manager/internal/model"
 	"github.com/mmgghh/process-manager/internal/procfs"
 	"github.com/mmgghh/process-manager/internal/sockets"
+	"golang.org/x/sys/unix"
 )
 
 // PidFD is a pinned process descriptor that signals process exit. Real
@@ -25,6 +26,7 @@ import (
 type PidFD interface {
 	FD() int
 	Exited() bool
+	SendSignal(sig unix.Signal) error
 	Close() error
 }
 

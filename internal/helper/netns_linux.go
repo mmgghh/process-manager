@@ -8,74 +8,18 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/mmgghh/process-manager/internal/processctl"
 	"github.com/mmgghh/process-manager/internal/procfs"
 )
-
-type unixPidFD struct {
-	mu     sync.Mutex
-	fd     int
-	closed bool
-}
-
-func (p *unixPidFD) FD() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return -1
-	}
-	return p.fd
-}
-
-func (p *unixPidFD) Exited() bool {
-	p.mu.Lock()
-	fd := p.fd
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || fd < 0 {
-		return true
-	}
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	if err != nil {
-		if errors.Is(err, unix.EINTR) {
-			return false
-		}
-		return true
-	}
-	if n <= 0 {
-		return false
-	}
-	return fds[0].Revents&(unix.POLLIN|unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0
-}
-
-func (p *unixPidFD) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
-	}
-	p.closed = true
-	if p.fd < 0 {
-		return nil
-	}
-	err := unix.Close(p.fd)
-	p.fd = -1
-	return err
-}
 
 func openPidFD(pid int) (PidFD, error) {
 	if pid <= 0 {
 		return nil, errors.New("helper: invalid pid")
 	}
-	fd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return nil, err
-	}
-	return &unixPidFD{fd: fd}, nil
+	return processctl.Open(pid)
 }
 
 func openHostNetNS() (int, uint64, error) {

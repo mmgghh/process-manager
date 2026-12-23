@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/mmgghh/process-manager/internal/access"
 	"github.com/mmgghh/process-manager/internal/capture"
 	"github.com/mmgghh/process-manager/internal/model"
@@ -42,11 +44,13 @@ func (c *fakeClock) advance(d time.Duration) {
 }
 
 type fakePidFD struct {
-	mu       sync.Mutex
-	fd       int
-	exited   bool
-	closed   bool
-	closeCnt int
+	mu        sync.Mutex
+	fd        int
+	exited    bool
+	closed    bool
+	closeCnt  int
+	signals   []unix.Signal
+	signalErr error
 }
 
 func (p *fakePidFD) FD() int {
@@ -59,6 +63,16 @@ func (p *fakePidFD) Exited() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.exited
+}
+
+func (p *fakePidFD) SendSignal(sig unix.Signal) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return fmt.Errorf("fake pidfd: closed")
+	}
+	p.signals = append(p.signals, sig)
+	return p.signalErr
 }
 
 func (p *fakePidFD) Close() error {
