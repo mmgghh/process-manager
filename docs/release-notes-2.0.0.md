@@ -166,8 +166,10 @@ resources only; no unrelated containers or processes were mutated):
 
 ### Debian package and per-user release artifact verification
 
-Unprivileged package checks recorded on 2026-12-24 (no tag, publication,
-system package installation, sudo invocation, or `/etc/sudoers.d` change):
+Package checks recorded on 2026-12-24 (no tag, publication, system package
+installation, or `/etc/sudoers.d` change; only a read-only `sudo -n true`
+availability probe was run and returned 0, with no state-changing or
+package-installing sudo command):
 
 - `GO=/home/mohammad/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64/bin/go bash scripts/build-deb.sh`
   — PASS. Offline vendored static build (`GOFLAGS=-mod=vendor`,
@@ -242,12 +244,13 @@ they remain unverified until an authorized live run records them:
 - Privileged Debian package installation/smoke: `scripts/tests/deb-smoke.sh`
   (system `apt-get install` of both packages, installed PTY launch, root
   conffile checks, remove/reinstall/purge) and `debian/tests/smoke` against
-  installed files were **not** run because this task prohibited system-wide
-  installation, sudo, and `/etc/sudoers.d` changes. Required prerequisites for
-  an authorized disposable-environment run: root or approved passwordless
-  sudo, no existing or residual `process-manager`/`process-manager-helper`
-  dpkg state, no existing `/etc/sudoers.d/process-manager`, and
-  `apt-get`/`visudo`/`python3` available.
+  installed files were **not** run; only a read-only `sudo -n true`
+  availability probe was run (returned 0), with no state-changing or
+  package-installing sudo command and no `/etc/sudoers.d` changes. Required
+  prerequisites for an authorized disposable-environment run: root or approved
+  passwordless sudo, no existing or residual
+  `process-manager`/`process-manager-helper` dpkg state, no existing
+  `/etc/sudoers.d/process-manager`, and `apt-get`/`visudo`/`python3` available.
 - Live helper-smoke/helper-actions-smoke privileged execution (installed root
   helper and sudoers-authorized path), and all remote GitHub/self-hosted CI
   workflow cells.
