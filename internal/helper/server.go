@@ -586,10 +586,17 @@ func Serve(ctx context.Context, conn io.ReadWriteCloser, deps Deps) error {
 			}
 			continue
 		}
+		actionSession, isActionRequest := sess.(*session)
+		if isActionRequest && env.Method == access.MethodActionExecute {
+			actionSession.beginActionRequest()
+		}
 		wg.Add(1)
 		go func(env access.Envelope, s Session) {
 			defer wg.Done()
 			defer func() { <-sem }()
+			if isActionRequest && env.Method == access.MethodActionExecute {
+				defer actionSession.endActionRequest()
+			}
 			res, rerr := s.Handle(runCtx, env.Method, env.Params)
 			if rerr != nil {
 				if werr := writeError(env.ID, rerr.Code, rerr.Message); werr != nil {

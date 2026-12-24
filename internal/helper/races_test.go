@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,4 +408,117 @@ func TestConcurrentManagedActionExecuteCloseAndExpiryAreSafe(t *testing.T) {
 			t.Fatalf("later execute changed RestartContainer calls from %d to %d", calls, callsAfter)
 		}
 	})
+}
+
+func TestConcurrentActionExecuteTickerExpiryAndCloseAreSafe(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var enteredOnce sync.Once
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		restarter.onCall = func() {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps).(*session)
+		pidfd := h.lastPidFD(100)
+
+		type outcome struct {
+			res  any
+			rerr *access.RemoteError
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+			done <- outcome{res: res, rerr: rerr}
+		}()
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			unblock()
+			t.Fatal("action execute did not enter restarter")
+		}
+
+		stop := make(chan struct{})
+		var tickerWG sync.WaitGroup
+		for g := 0; g < 4; g++ {
+			tickerWG.Add(1)
+			go func() {
+				defer tickerWG.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_ = sess.expiredNow()
+						runtime.Gosched()
+					}
+				}
+			}()
+		}
+		closeDone := make(chan struct{})
+		go func() {
+			defer close(closeDone)
+			_ = sess.Close()
+		}()
+
+		pidfd.setExited(true)
+		h.clock.advance(actionSessionTTL + time.Second)
+		unblock()
+		var got outcome
+		select {
+		case got = <-done:
+		case <-time.After(2 * time.Second):
+			close(stop)
+			tickerWG.Wait()
+			t.Fatal("action execute did not complete")
+		}
+		select {
+		case <-closeDone:
+		case <-time.After(2 * time.Second):
+			close(stop)
+			tickerWG.Wait()
+			t.Fatal("concurrent Close did not return")
+		}
+		close(stop)
+		tickerWG.Wait()
+
+		if got.rerr != nil {
+			if got.rerr.Code != access.CodeCanceled && got.rerr.Code != access.CodeSessionClosed {
+				t.Fatalf("concurrent execute error = %v, want typed result or clean rejection", got.rerr)
+			}
+		} else {
+			result, ok := got.res.(model.ActionResult)
+			if !ok {
+				t.Fatalf("result type = %T, want model.ActionResult", got.res)
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatalf("result invalid: %v", err)
+			}
+			if result.Kind != model.ActionRestartUnit || !result.Accepted {
+				t.Fatalf("result = %+v, want accepted restart_unit", result)
+			}
+		}
+		if calls, _ := restarter.snapshot(); calls != 1 {
+			t.Fatalf("RestartService calls = %d, want 1", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("concurrent action lifecycle did not release pidfd")
+		}
+		if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+			t.Fatalf("execute after concurrent close/expiry error = %v, want session_closed", rerr)
+		}
+		if calls, _ := restarter.snapshot(); calls != 1 {
+			t.Fatalf("later execute changed RestartService calls to %d, want 1", calls)
+		}
+	}
 }

@@ -546,6 +546,7 @@ type fakeUnitActionRestarter struct {
 	targets       []model.UnitTarget
 	obs           systemd.RestartObservation
 	onCall        func()
+	onCallCtx     func(context.Context)
 	verifyCalls   int
 	verifyTargets []model.UnitTarget
 	verify        systemd.ServiceVerification
@@ -575,8 +576,12 @@ func (f *fakeUnitActionRestarter) RestartService(ctx context.Context, target mod
 	f.calls++
 	f.targets = append(f.targets, target)
 	hook := f.onCall
+	ctxHook := f.onCallCtx
 	obs := f.obs
 	f.mu.Unlock()
+	if ctxHook != nil {
+		ctxHook(ctx)
+	}
 	if hook != nil {
 		hook()
 	}
@@ -1578,6 +1583,395 @@ func TestHelperActionSessionCanPingCloseAndThenCannotExecute(t *testing.T) {
 		}
 		if calls, _ := restarter.snapshot(); calls != 0 {
 			t.Fatalf("RestartContainer called %d times after expiry, want 0", calls)
+		}
+	})
+}
+
+func TestHelperActionInFlightSurvivesTargetExitAndClockExpiry(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		during func(*harness, *fakePidFD)
+	}{
+		{
+			name: "target pidfd exits",
+			during: func(_ *harness, pidfd *fakePidFD) {
+				pidfd.setExited(true)
+			},
+		},
+		{
+			name: "idle timeout passes",
+			during: func(h *harness, _ *fakePidFD) {
+				h.clock.advance(actionSessionIdleTimeout + time.Second)
+			},
+		},
+		{
+			name: "absolute ttl passes",
+			during: func(h *harness, _ *fakePidFD) {
+				h.clock.advance(actionSessionTTL + time.Second)
+			},
+		},
+		{
+			name: "target exits and expiry passes",
+			during: func(h *harness, pidfd *fakePidFD) {
+				pidfd.setExited(true)
+				h.clock.advance(actionSessionTTL + time.Second)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			target := t7UnitTarget(h, model.UnitManagerSystem)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			restarter := &fakeUnitActionRestarter{
+				obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+			}
+			restarter.onCall = func() {
+				close(entered)
+				<-release
+			}
+			deps := t4ActionDeps(h)
+			deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+			sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps).(*session)
+			pidfd := h.lastPidFD(100)
+			if pidfd == nil {
+				t.Fatal("unit action open did not pin MainProcess pidfd")
+			}
+
+			type outcome struct {
+				res  any
+				rerr *access.RemoteError
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+				done <- outcome{res: res, rerr: rerr}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("action execute did not enter restarter")
+			}
+
+			tc.during(h, pidfd)
+			if sess.expiredNow() {
+				t.Fatal("in-flight action session expired")
+			}
+			sess.mu.Lock()
+			closed := sess.closed
+			expireErr := sess.expireLocked(h.clock.Now())
+			sess.mu.Unlock()
+			if closed {
+				t.Fatal("in-flight action session closed")
+			}
+			if expireErr != nil {
+				t.Fatalf("in-flight action expiry check = %v, want nil", expireErr)
+			}
+
+			unblock()
+			var got outcome
+			select {
+			case got = <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("action execute did not complete")
+			}
+			if got.rerr != nil {
+				t.Fatalf("action.execute error = %v, want typed result", got.rerr)
+			}
+			result, ok := got.res.(model.ActionResult)
+			if !ok {
+				t.Fatalf("action result type = %T, want model.ActionResult", got.res)
+			}
+			if err := result.Validate(); err != nil {
+				t.Fatalf("action result invalid: %v", err)
+			}
+			if result.Kind != model.ActionRestartUnit || result.State != model.Measured || !result.Accepted {
+				t.Fatalf("action result = %+v, want accepted measured restart_unit", result)
+			}
+			if calls, _ := restarter.snapshot(); calls != 1 {
+				t.Fatalf("RestartService calls = %d, want 1", calls)
+			}
+			if !pidfd.isClosed() {
+				t.Fatal("action execute did not release pidfd")
+			}
+			if _, rerr := sess.Handle(ctx, access.MethodActionExecute, nil); rerr == nil || rerr.Code != access.CodeSessionClosed {
+				t.Fatalf("second action.execute error = %v, want session_closed", rerr)
+			}
+			if calls, _ := restarter.snapshot(); calls != 1 {
+				t.Fatalf("second action.execute called restarter; calls = %d, want 1", calls)
+			}
+		})
+	}
+}
+
+func TestServeActionExecuteInFlightSurvivesSessionTicker(t *testing.T) {
+	h := newHarness(t)
+	target := t7UnitTarget(h, model.UnitManagerSystem)
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	restarter := &fakeUnitActionRestarter{
+		obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+	}
+	var enteredOnce sync.Once
+	restarter.onCallCtx = func(ctx context.Context) {
+		enteredOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+		case <-ctx.Done():
+			close(canceled)
+		}
+	}
+	deps := t4ActionDeps(h)
+	deps.SessionCheckPeriod = time.Millisecond
+	deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+	inst := startServeInstance(t, deps)
+	ctx := context.Background()
+	if _, err := inst.client.Open(ctx, t7UnitRequest(target, model.ActionElevationHelper)); err != nil {
+		t.Fatalf("Open action scope: %v", err)
+	}
+	pidfd := h.lastPidFD(100)
+	if pidfd == nil {
+		t.Fatal("unit action open did not pin MainProcess pidfd")
+	}
+
+	type outcome struct {
+		result model.ActionResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := inst.client.ExecuteAction(ctx)
+		done <- outcome{result: result, err: err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("action execute did not enter restarter")
+	}
+
+	pidfd.setExited(true)
+	h.clock.advance(actionSessionTTL + time.Second)
+	select {
+	case <-canceled:
+		t.Fatal("session ticker cancelled in-flight action")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unblock()
+	var got outcome
+	select {
+	case got = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("action execute did not return result")
+	}
+	if got.err != nil {
+		t.Fatalf("ExecuteAction error = %v, want typed result", got.err)
+	}
+	if err := got.result.Validate(); err != nil {
+		t.Fatalf("action result invalid: %v", err)
+	}
+	if got.result.Kind != model.ActionRestartUnit || got.result.State != model.Measured || !got.result.Accepted {
+		t.Fatalf("action result = %+v, want accepted measured restart_unit", got.result)
+	}
+	if got.result.Presence.Reason == "cancelled" {
+		t.Fatal("in-flight action observation was cancelled")
+	}
+	if !pidfd.isClosed() {
+		t.Fatal("action execute did not release pidfd")
+	}
+}
+
+func TestServeActionSessionExpiresWithoutInFlightAction(t *testing.T) {
+	h := newHarness(t)
+	target := t7UnitTarget(h, model.UnitManagerSystem)
+	restarter := &fakeUnitActionRestarter{
+		obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+	}
+	deps := t4ActionDeps(h)
+	deps.SessionCheckPeriod = 2 * time.Millisecond
+	deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+	inst := startServeInstance(t, deps)
+	ctx := context.Background()
+	if _, err := inst.client.Open(ctx, t7UnitRequest(target, model.ActionElevationHelper)); err != nil {
+		t.Fatalf("Open action scope: %v", err)
+	}
+	pidfd := h.lastPidFD(100)
+	if pidfd == nil {
+		t.Fatal("unit action open did not pin MainProcess pidfd")
+	}
+	h.clock.advance(actionSessionIdleTimeout + time.Second)
+	err := inst.wait(t, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Serve after normal action idle expiry error = %v, want nil", err)
+	}
+	if !pidfd.isClosed() {
+		t.Fatal("normal action expiry did not release pidfd")
+	}
+	if calls, _ := restarter.snapshot(); calls != 0 {
+		t.Fatalf("RestartService called %d times for expired session, want 0", calls)
+	}
+}
+
+func TestHelperActionBootIDReadFailureIsNotExited(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("process signal missing boot id", func(t *testing.T) {
+		h := newHarness(t)
+		sess := t4OpenActionScope(t, h, t4ActionRequest(t4SignalTarget(h), model.ActionElevationHelper))
+		pidfd := h.lastPidFD(100)
+		if err := os.Remove(filepath.Join(h.root, "sys", "kernel", "random", "boot_id")); err != nil {
+			t.Fatalf("remove boot_id: %v", err)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State == model.Exited {
+			t.Fatalf("missing boot id result = %+v, must not be Exited", result)
+		}
+		if result.State != model.Incomplete || result.Reason != "boot id unavailable" {
+			t.Fatalf("missing boot id result = %+v, want rejected Incomplete boot id unavailable", result)
+		}
+		if result.Accepted || result.Sent {
+			t.Fatalf("missing boot id Accepted=%v Sent=%v, want false/false", result.Accepted, result.Sent)
+		}
+		if signals := t4Signals(pidfd); len(signals) != 0 {
+			t.Fatalf("missing boot id sent signals = %v, want none", signals)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("missing boot id did not release pidfd")
+		}
+	})
+
+	t.Run("unit restart missing boot id", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		if err := os.Remove(filepath.Join(h.root, "sys", "kernel", "random", "boot_id")); err != nil {
+			t.Fatalf("remove boot_id: %v", err)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State == model.Exited {
+			t.Fatalf("missing boot id result = %+v, must not be Exited", result)
+		}
+		if result.State != model.Incomplete || result.Reason != "boot id unavailable" || result.Accepted {
+			t.Fatalf("missing boot id result = %+v, want rejected Incomplete boot id unavailable", result)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartService called %d times with missing boot id, want 0", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("missing boot id did not release pidfd")
+		}
+	})
+
+	t.Run("container restart missing boot id", func(t *testing.T) {
+		h := newHarness(t)
+		target, cleanup := t7ContainerTarget(t, h)
+		defer cleanup()
+		client := &fakeDockerClient{container: t7MatchingContainer(target)}
+		h.dockerFactory = func(model.DockerEngine) DockerClient { return client }
+		restarter := &fakeContainerActionRestarter{
+			obs: docker.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.DockerActionRestarter = func(model.DockerEngine) docker.ActionRestarter { return restarter }
+		sess := t7OpenAction(t, t7ContainerRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		if err := os.Remove(filepath.Join(h.root, "sys", "kernel", "random", "boot_id")); err != nil {
+			t.Fatalf("remove boot_id: %v", err)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State == model.Exited {
+			t.Fatalf("missing boot id result = %+v, must not be Exited", result)
+		}
+		if result.State != model.Incomplete || result.Reason != "boot id unavailable" || result.Accepted {
+			t.Fatalf("missing boot id result = %+v, want rejected Incomplete boot id unavailable", result)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartContainer called %d times with missing boot id, want 0", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("missing boot id did not release pidfd")
+		}
+		if !client.isClosed() {
+			t.Fatal("missing boot id did not close Docker client")
+		}
+	})
+
+	t.Run("missing pid remains exited", func(t *testing.T) {
+		h := newHarness(t)
+		target := t7UnitTarget(h, model.UnitManagerSystem)
+		restarter := &fakeUnitActionRestarter{
+			obs: systemd.RestartObservation{State: model.Measured, Accepted: true, ObservedAt: h.clock.Now()},
+		}
+		deps := t4ActionDeps(h)
+		deps.UnitActionRestarter = func() systemd.Restarter { return restarter }
+		sess := t7OpenAction(t, t7UnitRequest(target, model.ActionElevationHelper), deps)
+		pidfd := h.lastPidFD(100)
+		if err := os.Remove(filepath.Join(h.root, "100", "stat")); err != nil {
+			t.Fatalf("remove stat: %v", err)
+		}
+		res, rerr := sess.Handle(ctx, access.MethodActionExecute, nil)
+		if rerr != nil {
+			t.Fatalf("action.execute error = %v, want typed result", rerr)
+		}
+		result, ok := res.(model.ActionResult)
+		if !ok {
+			t.Fatalf("result type = %T, want model.ActionResult", res)
+		}
+		if err := result.Validate(); err != nil {
+			t.Fatalf("result invalid: %v", err)
+		}
+		if result.State != model.Exited || result.Reason != "process exited" || result.Accepted {
+			t.Fatalf("missing pid result = %+v, want rejected Exited process exited", result)
+		}
+		if calls, _ := restarter.snapshot(); calls != 0 {
+			t.Fatalf("RestartService called %d times with missing pid, want 0", calls)
+		}
+		if pidfd == nil || !pidfd.isClosed() {
+			t.Fatal("missing pid did not release pidfd")
 		}
 	})
 }

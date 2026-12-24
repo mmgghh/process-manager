@@ -95,6 +95,8 @@ type session struct {
 	actionUnitTarget      *model.UnitTarget
 	actionContainerTarget *model.ContainerTarget
 	actionExecuted        bool
+	actionInFlight        bool
+	actionRequests        int
 	unitRestarter         systemd.Restarter
 
 	netnsFD    int
@@ -212,6 +214,11 @@ func (s *session) expireLocked(now time.Time) *access.RemoteError {
 	if s.closed {
 		return &access.RemoteError{Code: access.CodeSessionClosed, Message: "session closed"}
 	}
+	if s.actionInFlight {
+		// The action itself may stop or restart the pinned target; expiry
+		// checks must not cancel the in-flight one-shot action.
+		return nil
+	}
 	if !now.Before(s.grant.ExpiresAt) {
 		s.closed = true
 		return &access.RemoteError{Code: access.CodeSessionExpired, Message: "session expired"}
@@ -235,6 +242,11 @@ func (s *session) expireLocked(now time.Time) *access.RemoteError {
 func (s *session) expiredNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.actionInFlight || s.actionRequests > 0 {
+		// An in-flight one-shot action must deliver its typed result; after it
+		// completes the server closes the session normally.
+		return false
+	}
 	if s.closed {
 		return true
 	}
@@ -257,6 +269,23 @@ func (s *session) expiredNow() bool {
 		return true
 	}
 	return false
+}
+
+// beginActionRequest and endActionRequest keep the session ticker from
+// cancelling an action request while it is being dispatched and its typed
+// response is written.
+func (s *session) beginActionRequest() {
+	s.mu.Lock()
+	s.actionRequests++
+	s.mu.Unlock()
+}
+
+func (s *session) endActionRequest() {
+	s.mu.Lock()
+	if s.actionRequests > 0 {
+		s.actionRequests--
+	}
+	s.mu.Unlock()
 }
 
 // Handle executes one allowlisted, scope-checked method. All target
@@ -489,24 +518,29 @@ func (s *session) Close() error {
 		}
 		s.ioMu.Lock()
 		defer s.ioMu.Unlock()
+		s.mu.Lock()
+		pidFD := s.pidFD
+		s.pidFD = nil
+		netnsFD := s.netnsFD
+		s.netnsFD = -1
+		dockerClient := s.docker
+		s.docker = nil
+		s.mu.Unlock()
 		var errs []error
-		if s.pidFD != nil {
-			if err := s.pidFD.Close(); err != nil {
+		if pidFD != nil {
+			if err := pidFD.Close(); err != nil {
 				errs = append(errs, err)
 			}
-			s.pidFD = nil
 		}
-		if s.netnsFD >= 0 {
+		if netnsFD >= 0 {
 			if s.deps.CloseFD != nil {
-				if err := s.deps.CloseFD(s.netnsFD); err != nil {
+				if err := s.deps.CloseFD(netnsFD); err != nil {
 					errs = append(errs, err)
 				}
 			}
-			s.netnsFD = -1
 		}
-		if s.docker != nil {
-			s.docker.Close()
-			s.docker = nil
+		if dockerClient != nil {
+			dockerClient.Close()
 		}
 		s.closeErr = errors.Join(errs...)
 	})

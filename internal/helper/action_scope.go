@@ -320,7 +320,14 @@ func (s *session) revalidatePinnedActionProcess(expected model.ProcessID, fd Pid
 	if fd.Exited() {
 		return model.Exited, "process exited", false
 	}
-	current, err := s.root.ReadProcessID(expected.PID)
+	bootID, err := s.root.ReadBootID()
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return model.Denied, "boot id permission denied", false
+		}
+		return model.Incomplete, "boot id unavailable", false
+	}
+	startTicks, err := s.root.ReadStartTicks(expected.PID)
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -331,6 +338,7 @@ func (s *session) revalidatePinnedActionProcess(expected model.ProcessID, fd Pid
 			return model.Incomplete, "process identity unavailable", false
 		}
 	}
+	current := model.ProcessID{BootID: bootID, PID: expected.PID, StartTicks: startTicks}
 	if !current.Equal(expected) {
 		return model.Exited, "process identity mismatch", false
 	}
@@ -383,8 +391,15 @@ func (s *session) executeAction(ctx context.Context) (any, *access.RemoteError) 
 		containerCopy = *containerTarget
 	}
 	s.actionExecuted = true
+	s.actionInFlight = true
 	observeTimeout := s.deps.ActionObserveTimeout
 	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.actionInFlight = false
+		s.closed = true
+		s.mu.Unlock()
+	}()
 
 	var result model.ActionResult
 	switch {
