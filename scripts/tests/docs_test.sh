@@ -736,6 +736,31 @@ for needle in \
   must_contain docs/release-notes-2.0.0.md "$needle"
 done
 must_contain debian/changelog "process-manager (2.0.0)"
+# Final 2.0.0 publication wording: final release state is reported and stale
+# pre-release/no-publication placeholders cannot linger in public release docs.
+for file in README.md docs/release-notes-2.0.0.md debian/changelog; do
+  for stale in \
+    "pending release" \
+    "Pending release" \
+    "no tag or publication" \
+    "No tag or publication" \
+    "no tag, publication" \
+    "No tag, publication" \
+    "not tagged or published" \
+    "Not tagged or published" \
+    "release placeholder" \
+    "Release placeholder"; do
+    must_not_contain "$file" "$stale"
+  done
+done
+for file in README.md docs/release-notes-2.0.0.md; do
+  must_contain "$file" 'GitHub release `v2.0.0`'
+  must_contain "$file" "per-user tarball"
+  must_contain "$file" "not a signed release"
+done
+must_contain debian/changelog "GitHub release v2.0.0"
+must_contain debian/changelog "per-user tarball"
+must_contain debian/changelog "not a signed release"
 python3 - <<'PY'
 import email.utils
 import re

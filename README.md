@@ -5,11 +5,13 @@ mappings, and proxy indicators on one Debian 13 (trixie) host, with
 explicitly confirmed, one-shot lifecycle actions. Inspection and collection
 remain read-only by default. Use it from a local terminal or an SSH session.
 
-**Release status:** v2.0.0 documentation and pending release notes are in
+**Release status:** Version 2.0.0 is published as GitHub release `v2.0.0` with
+the Debian package pair (`.deb`) and per-user tarball attached.
+It is not a signed release. Release notes are in
 [docs/release-notes-2.0.0.md](docs/release-notes-2.0.0.md); the 1.0.0 release
 notes remain in [docs/release-notes-1.0.0.md](docs/release-notes-1.0.0.md).
 Live action/helper/Docker/capture gates not run in this workspace are recorded
-as unverified in the 2.0.0 notes; no tag or publication has occurred yet.
+as unverified in the 2.0.0 notes.
 
 ## What it does and does not do
 

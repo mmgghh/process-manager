@@ -1,6 +1,7 @@
 # process-manager 2.0.0 Release Notes
 
-- **Release version:** `2.0.0` (pending release; no tag or publication yet)
+- **Release version:** `2.0.0`, published as GitHub release `v2.0.0` with Debian
+  packages and per-user tarball attached (not a signed release)
 - **Date:** 2026-12-24
 - **Target:** Debian 13 (trixie), Linux 6.12 LTS, cgroup v2, one local host
 - **Build toolchain:** Go `1.26.0+` minimum; release artifacts should use the
@@ -15,8 +16,9 @@
 This release extends the read-only inspection tool with explicitly confirmed,
 one-shot lifecycle actions. Inspection and collection remain read-only by
 default; no action runs without the `x` action modal and explicit confirmation.
-No tag, publication, upload, or signed release has been produced yet; local
-build artifacts are under ignored `dist/`.
+Release assets (the Debian `.deb` pair and per-user tarball) are built from the
+final tagged commit and attached to GitHub release `v2.0.0`.
+It is not a signed release. Local build artifacts are under ignored `dist/`.
 
 ## What is included
 
@@ -116,7 +118,7 @@ build artifacts are under ignored `dist/`.
 
 Workspace verification recorded on 2026-12-24 on Debian 13 (trixie), Linux
 `6.12.121+deb13-amd64`, Go `go1.26.0 linux/amd64`, as ordinary unprivileged
-user `mohammad` (uid 1000); no tag or publication.
+user `mohammad` (uid 1000).
 
 Default and deterministic checks (no live sudo, helper, capture, or stress gate):
 
@@ -167,10 +169,10 @@ resources only; no unrelated containers or processes were mutated):
 
 ### Debian package and per-user release artifact verification
 
-Package checks recorded on 2026-12-24 (no tag, publication, system package
-installation, or `/etc/sudoers.d` change; only a read-only `sudo -n true`
-availability probe was run and returned 0, with no state-changing or
-package-installing sudo command):
+Release packages and tarball are rebuilt from the final tagged `v2.0.0` commit.
+Package checks recorded on 2026-12-24 (no system package installation or
+`/etc/sudoers.d` change; only a read-only `sudo -n true` availability probe was
+run and returned 0, with no state-changing or package-installing sudo command):
 
 - `GO=/home/mohammad/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64/bin/go bash scripts/build-deb.sh`
   — PASS. Offline vendored static build (`GOFLAGS=-mod=vendor`,

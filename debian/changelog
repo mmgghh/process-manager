@@ -1,6 +1,7 @@
 process-manager (2.0.0) unstable; urgency=medium
 
-  * process-manager 2.0.0 release placeholder (not tagged or published).
+  * process-manager 2.0.0 release; published as GitHub release v2.0.0 with
+    Debian packages and per-user tarball attached (not a signed release).
   * Add explicitly confirmed, one-shot lifecycle actions from the x action
     modal in the Processes lens and container detail overlay: allowlisted
     process signals TERM (default), HUP, INT, and KILL with a separate SIGKILL
@@ -26,10 +27,9 @@ process-manager (2.0.0) unstable; urgency=medium
     PM_TEST_ACTIONS=1 and PM_TEST_HELPER_ACTIONS=1 (with PM_HELPER_PATH).
   * Update README, security model, man pages, AGENTS.md, release notes 2.0.0,
     and docs test assertions; qualify v1 "never sends signals / no stop/restart"
-    claims as superseded by the v2 explicit-confirmation model. No tag or
-    publication yet; local action and rootless Docker live gates are recorded
-    as passed, while unrun live helper/standard-Docker/capture/stress gates are
-    recorded as unverified.
+    claims as superseded by the v2 explicit-confirmation model. Local action and
+    rootless Docker live gates are recorded as passed, while unrun live
+    helper/standard-Docker/capture/stress gates are recorded as unverified.
 
  -- Mohammad <mmgghh@users.noreply.github.com>  Thu, 24 Dec 2026 00:00:00 +0000
 
