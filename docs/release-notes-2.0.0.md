@@ -138,9 +138,11 @@ resources only; no unrelated containers or processes were mutated):
   unmanaged restart with literal argv/cwd and no shell metacharacter execution
   passed; no leftover child processes remained after cleanup.
 - Local action gate via acceptance script:
-  `PM_TEST_ACTIONS=1 bash scripts/acceptance.sh` — PASS (`mode=live
-  requested=actions-local`; metadata recorded `actions: true`, `exit_status:
-  0`; unrequested live gates were reported as optional skips, not passes).
+  `PM_TEST_ACTIONS=1 PM_ACCEPTANCE_METADATA_OUT=/tmp/opencode/task2/acceptance-actions-metadata.json bash scripts/acceptance.sh`
+  — PASS (`mode=live requested=actions-local`; the temporary metadata file
+  `/tmp/opencode/task2/acceptance-actions-metadata.json` recorded `actions:
+  true`, `exit_status: 0`; unrequested live gates were reported as optional
+  skips, not passes).
 - Rootless Docker action gate:
   `PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock go test -count=1 ./tests/acceptance -run '^TestActionLiveDockerRestart$' -v`
   — PASS (11.39s). Docker CLI `29.10.1` rootless engine at
@@ -148,16 +150,19 @@ resources only; no unrelated containers or processes were mutated):
   `name=rootless`) asserted mode through both Docker CLI and product client;
   local rootless restart of the test-created `python:3.12-slim` container
   produced a typed measured result with a new `StartedAt` and replacement init
-  identity. The temporary container was removed and no leftover labelled
-  containers or `pm-action-*` containers remained.
+  identity. The test used the pre-existing local `python:3.12-slim` image with
+  `--pull=never` (no image pull occurred). The temporary container was removed
+  and no leftover labelled containers or `pm-action-*` containers remained.
 - Rootless Docker gate via acceptance script:
-  `PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock bash scripts/acceptance.sh`
-  — PASS (`mode=live requested=docker=rootless`; metadata recorded
+  `PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock PM_ACCEPTANCE_METADATA_OUT=/tmp/opencode/task2/acceptance-rootless-metadata.json bash scripts/acceptance.sh`
+  — PASS (`mode=live requested=docker=rootless`; the temporary metadata file
+  `/tmp/opencode/task2/acceptance-rootless-metadata.json` recorded
   `docker_mode: rootless`, `actions: false`, `exit_status: 0`).
   `TestDockerLiveModeAssertionsWorkloadAndCleanup` and
-  `TestActionLiveDockerRestart` passed; capture/helper/host/stress gates were
-  reported as optional skips, never as passes, and that run left no leftover
-  labelled containers.
+  `TestActionLiveDockerRestart` passed using the pre-existing local
+  `python:3.12-slim` image with `--pull=never` (no image pull occurred);
+  capture/helper/host/stress gates were reported as optional skips, never as
+  passes, and that run left no leftover labelled containers.
 
 ### Explicitly unverified live gates and environments
 
