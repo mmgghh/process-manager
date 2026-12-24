@@ -1,7 +1,7 @@
 # process-manager 2.0.0 Release Notes
 
 - **Release version:** `2.0.0` (pending release; no tag or publication yet)
-- **Date:** 2026-12-23
+- **Date:** 2026-12-24
 - **Target:** Debian 13 (trixie), Linux 6.12 LTS, cgroup v2, one local host
 - **Build toolchain:** Go `1.26.0+` minimum; release artifacts should use the
   patched Go `1.26.12` toolchain as in 1.0.0.
@@ -15,7 +15,8 @@
 This release extends the read-only inspection tool with explicitly confirmed,
 one-shot lifecycle actions. Inspection and collection remain read-only by
 default; no action runs without the `x` action modal and explicit confirmation.
-No release artifacts, tag, or publication have been produced yet.
+No tag, publication, upload, or signed release has been produced yet; local
+build artifacts are under ignored `dist/`.
 
 ## What is included
 

@@ -27,7 +27,8 @@ process-manager (2.0.0) unstable; urgency=medium
   * Update README, security model, man pages, AGENTS.md, release notes 2.0.0,
     and docs test assertions; qualify v1 "never sends signals / no stop/restart"
     claims as superseded by the v2 explicit-confirmation model. No tag or
-    publication yet; unrun live helper/action/Docker/capture/stress gates are
+    publication yet; local action and rootless Docker live gates are recorded
+    as passed, while unrun live helper/standard-Docker/capture/stress gates are
     recorded as unverified.
 
  -- Mohammad <mmgghh@users.noreply.github.com>  Thu, 24 Dec 2026 00:00:00 +0000
