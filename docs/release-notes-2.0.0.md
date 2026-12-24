@@ -164,6 +164,60 @@ resources only; no unrelated containers or processes were mutated):
   capture/helper/host/stress gates were reported as optional skips, never as
   passes, and that run left no leftover labelled containers.
 
+### Debian package and per-user release artifact verification
+
+Unprivileged package checks recorded on 2026-12-24 (no tag, publication,
+system package installation, sudo invocation, or `/etc/sudoers.d` change):
+
+- `GO=/home/mohammad/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64/bin/go bash scripts/build-deb.sh`
+  — PASS. Offline vendored static build (`GOFLAGS=-mod=vendor`,
+  `GOTOOLCHAIN=local`, `GOPROXY=off`, `CGO_ENABLED=0`) produced
+  `dist/process-manager_2.0.0_amd64.deb` and
+  `dist/process-manager-helper_2.0.0_amd64.deb` (plus `.buildinfo` and
+  `.changes`); temporary `vendor/` was removed and no parent-directory
+  artifacts remained. Extracted binaries report `process-manager 2.0.0`,
+  `process-manager-helper 2.0.0`, and `go: go1.26.12`.
+- `lintian dist/process-manager_2.0.0_amd64.deb dist/process-manager-helper_2.0.0_amd64.deb`
+  — PASS (no tags, exit 0). Fixed packaging defect found during verification:
+  the initial 2.0.0 `debian/changelog` entry reused 1.0.0's date and triggered
+  `E: latest-changelog-entry-without-new-date`; the 2.0.0 entry date is now
+  2026-12-24 and `scripts/tests/docs_test.sh` asserts strictly increasing
+  changelog dates.
+- `dpkg-deb --info`, `--field`, `--contents`, and control extraction — PASS:
+  both packages are version `2.0.0`, architecture `amd64`; main Recommends
+  `process-manager-helper`; helper Depends `sudo`, Recommends
+  `bpftrace (>= 0.23.2~)` and `process-manager`, and Suggests `docker.io` and
+  `systemd`; no forbidden dependencies (`bpfcc-tools`, `nethogs`, `tcpdump`,
+  `iproute2`, `procps`), maintainer scripts, setuid/setgid/sticky files,
+  service/timer/socket units, or main-package conffiles; helper conffile is
+  only `/etc/sudoers.d/process-manager` at mode `440 root:root`, and helper
+  binary mode is `755 root:root`.
+- Unprivileged extracted-package smoke (the non-install checks from
+  `scripts/tests/deb-smoke.sh`) — PASS: `visudo -cf` validated the packaged
+  sudoers conffile and it matches `debian/process-manager-helper.sudoers`
+  byte-for-byte; main `--version`/`--help`, non-TTY exit `2` with terminal
+  diagnostic, PTY launch/header/list/`q` exit; helper `--version` and
+  non-root serving refusal (`requires root`).
+- `bash scripts/tests/user-install_test.sh` — PASS (`user-install_test: ALL
+  PASS`): shellcheck clean; `make package-user` tarball layout, normalized
+  timestamps, `SHA256SUMS`, default-prefix install, PTY launch, idempotent
+  reinstall, overwrite refusal/`--force`, `PREFIX` env, safe uninstall, and
+  manifest traversal/absolute-path rejection. The Python PTY deadlines in
+  `user-install_test.sh`, `deb-smoke.sh`, and `debian/tests/smoke` were raised
+  from 12 s to 30 s after timeouts under concurrent host load (first snapshot
+  observed at 1.6-5.3 s).
+- `GO=/home/mohammad/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.12.linux-amd64/bin/go make package-user VERSION=2.0.0`
+  — PASS; extracted tarball verified with `sha256sum -c SHA256SUMS` and its
+  binary reports `process-manager 2.0.0` / `go: go1.26.12`.
+- `bash scripts/tests/docs_test.sh` — PASS; `bash scripts/tests/licenses_test.sh`
+  — PASS; `bash scripts/tests/build_test.sh` — PASS;
+  `bash scripts/check-offline-build.sh` — PASS (vendored static build with
+  empty module cache); `bash scripts/tests/release_report_test.sh` — PASS.
+- `gofmt -l .` — PASS (empty); `go vet ./...` — PASS;
+  `go test -count=1 ./...` — PASS with both Go `1.26.0` and Go `1.26.12`;
+  `bash scripts/acceptance.sh` — PASS (`acceptance: mode=fixture`, no
+  required skips; live gates not requested).
+
 ### Explicitly unverified live gates and environments
 
 The following gates were **not** exercised in this workspace verification;
@@ -185,8 +239,17 @@ they remain unverified until an authorized live run records them:
   installed sudoers-authorized path).
 - `PM_TEST_CAPTURE=1` (live `bpftrace` capture through the helper).
 - `PM_TEST_STRESS=1` and `PM_TEST_HOST=1`.
-- Live helper-smoke/helper-actions-smoke privileged execution, Debian package
-  build/smoke, per-user installer, and all remote GitHub/self-hosted CI
+- Privileged Debian package installation/smoke: `scripts/tests/deb-smoke.sh`
+  (system `apt-get install` of both packages, installed PTY launch, root
+  conffile checks, remove/reinstall/purge) and `debian/tests/smoke` against
+  installed files were **not** run because this task prohibited system-wide
+  installation, sudo, and `/etc/sudoers.d` changes. Required prerequisites for
+  an authorized disposable-environment run: root or approved passwordless
+  sudo, no existing or residual `process-manager`/`process-manager-helper`
+  dpkg state, no existing `/etc/sudoers.d/process-manager`, and
+  `apt-get`/`visudo`/`python3` available.
+- Live helper-smoke/helper-actions-smoke privileged execution (installed root
+  helper and sudoers-authorized path), and all remote GitHub/self-hosted CI
   workflow cells.
 
 Default fixture tests and documentation checks cover the action planner,

@@ -30,7 +30,7 @@ process-manager (2.0.0) unstable; urgency=medium
     publication yet; unrun live helper/action/Docker/capture/stress gates are
     recorded as unverified.
 
- -- Mohammad <mmgghh@users.noreply.github.com>  Wed, 23 Dec 2026 00:00:00 +0000
+ -- Mohammad <mmgghh@users.noreply.github.com>  Thu, 24 Dec 2026 00:00:00 +0000
 
 process-manager (1.0.0) unstable; urgency=medium
 

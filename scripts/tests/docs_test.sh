@@ -736,7 +736,28 @@ for needle in \
   must_contain docs/release-notes-2.0.0.md "$needle"
 done
 must_contain debian/changelog "process-manager (2.0.0)"
-pass "AGENTS.md invariants, 2.0.0 release notes, and changelog entry present"
+python3 - <<'PY'
+import email.utils
+import re
+
+with open("debian/changelog", encoding="utf-8") as fh:
+    text = fh.read()
+dates = []
+for match in re.finditer(r"^ -- .*?  (.+)$", text, re.M):
+    raw = match.group(1).strip()
+    parsed = email.utils.parsedate_to_datetime(raw)
+    if parsed is None or parsed.tzinfo is None:
+        raise SystemExit(f"docs_test: invalid Debian changelog date: {raw}")
+    dates.append((raw, parsed))
+if len(dates) < 2:
+    raise SystemExit("docs_test: expected at least two Debian changelog entries")
+for newer, older in zip(dates, dates[1:]):
+    if newer[1] <= older[1]:
+        raise SystemExit(
+            f"docs_test: changelog date {newer[0]} is not newer than {older[0]}"
+        )
+PY
+pass "AGENTS.md invariants, 2.0.0 release notes, changelog entry, and increasing changelog dates present"
 
 # Makefile and CI wiring for docs/license checks.
 for target in docs licenses notices; do

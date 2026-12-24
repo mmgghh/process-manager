@@ -182,7 +182,7 @@ proc = subprocess.Popen(
 )
 os.close(slave)
 raw = b""
-deadline = time.time() + 12.0
+deadline = time.time() + 30.0
 quit_sent = False
 try:
     while time.time() < deadline:
