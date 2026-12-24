@@ -113,35 +113,67 @@ No release artifacts, tag, or publication have been produced yet.
 
 ## Verification summary
 
-Default unprivileged verification run for this Task 12 documentation change
-(Go `go1.26.0 linux/amd64`; no live sudo, Docker mutation, action mutation,
-capture, or stress gate was run; no tag or publication):
+Workspace verification recorded on 2026-12-24 on Debian 13 (trixie), Linux
+`6.12.121+deb13-amd64`, Go `go1.26.0 linux/amd64`, as ordinary unprivileged
+user `mohammad` (uid 1000); no tag or publication.
+
+Default and deterministic checks (no live sudo, helper, capture, or stress gate):
 
 - `gofmt -l .` — PASS (empty output).
 - `go vet ./...` — PASS (clean exit 0).
-- `make test` — PASS (all packages ok; `go test ./...`).
-- `make race` — PASS (all packages ok; `go test -race ./...`).
-- `bash scripts/tests/docs_test.sh` — PASS (`docs_test: ALL PASS`, including
-  groff render check and built-binary consistency check after build test).
-- `bash scripts/tests/licenses_test.sh` — PASS (`licenses_test: ALL PASS`,
-  9 modules).
-- `bash scripts/tests/build_test.sh` — PASS (static `dist/process-manager` and
-  `dist/process-manager-helper` built with `CGO_ENABLED=0 -trimpath`; exit 0).
-- `bash scripts/acceptance.sh` default fixture mode — PASS (`mode=fixture (no
-  live opt-ins requested)`, all packages ok, no required skips).
+- `go test ./...` — PASS (all packages ok).
+- `bash scripts/tests/docs_test.sh` — PASS (`docs_test: ALL PASS`).
+- `go test -count=1 ./tests/acceptance -run TestAction -v` — PASS (all
+  deterministic action planner/confirmation/result/helper-protocol fixtures and
+  local/helper/Docker gate validation checks; opt-in live tests took only their
+  fixture path because `PM_TEST_ACTIONS`, `PM_TEST_DOCKER_MODE`/`PM_TEST_DOCKER_HOST`,
+  and `PM_TEST_HELPER_ACTIONS` were unset).
+
+Live action gates exercised in this workspace (test-created disposable
+resources only; no unrelated containers or processes were mutated):
+
+- Local action gate:
+  `PM_TEST_ACTIONS=1 go test -count=1 ./tests/acceptance -run '^TestActionLiveLocalStopAndUnmanagedRestart$' -v`
+  — PASS (0.17s). Same-UID `TERM` stop of a disposable child and shell-free
+  unmanaged restart with literal argv/cwd and no shell metacharacter execution
+  passed; no leftover child processes remained after cleanup.
+- Local action gate via acceptance script:
+  `PM_TEST_ACTIONS=1 bash scripts/acceptance.sh` — PASS (`mode=live
+  requested=actions-local`; metadata recorded `actions: true`, `exit_status:
+  0`; unrequested live gates were reported as optional skips, not passes).
+- Rootless Docker action gate:
+  `PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock go test -count=1 ./tests/acceptance -run '^TestActionLiveDockerRestart$' -v`
+  — PASS (11.39s). Docker CLI `29.10.1` rootless engine at
+  `unix:///run/user/1000/docker.sock` (`SecurityOptions` included
+  `name=rootless`) asserted mode through both Docker CLI and product client;
+  local rootless restart of the test-created `python:3.12-slim` container
+  produced a typed measured result with a new `StartedAt` and replacement init
+  identity. The temporary container was removed and no leftover labelled
+  containers or `pm-action-*` containers remained.
+- Rootless Docker gate via acceptance script:
+  `PM_TEST_DOCKER_MODE=rootless PM_TEST_DOCKER_HOST=unix:///run/user/1000/docker.sock bash scripts/acceptance.sh`
+  — PASS (`mode=live requested=docker=rootless`; metadata recorded
+  `docker_mode: rootless`, `actions: false`, `exit_status: 0`).
+  `TestDockerLiveModeAssertionsWorkloadAndCleanup` and
+  `TestActionLiveDockerRestart` passed; capture/helper/host/stress gates were
+  reported as optional skips, never as passes, and that run left no leftover
+  labelled containers.
 
 ### Explicitly unverified live gates and environments
 
-The following are opt-in live gates and were **not** exercised in this
-workspace verification; they remain unverified until an authorized live run
-records them:
+The following gates were **not** exercised in this workspace verification;
+they remain unverified until an authorized live run records them:
 
 - `PM_TEST_HELPER_ACTIONS=1` with `PM_HELPER_PATH` and
-  `scripts/tests/helper-actions-smoke.sh` (real root helper action scope over
-  sudo; requires privileged/controlled-sudo authorization).
-- `PM_TEST_ACTIONS=1` (ordinary-user live process stop and unmanaged restart).
-- Docker container restart under `PM_TEST_DOCKER_MODE` and
-  `PM_TEST_DOCKER_HOST` (live Docker mutation; rootless/standard modes).
+  `scripts/tests/helper-actions-smoke.sh` (real root helper one-shot action
+  scope over sudo): unverified because
+  `/usr/libexec/process-manager/helper` and `/etc/sudoers.d/process-manager`
+  are absent here; no helper installation or sudoers change was performed.
+- Standard/rootful Docker container restart
+  (`PM_TEST_DOCKER_MODE=standard` with a standard Unix engine socket): unverified;
+  only rootless Docker 29.10.1 over `unix:///run/user/1000/docker.sock` was
+  exercised, and rootless results must not be used to claim standard/rootful
+  Docker or root-only cgroup/netns helper identity resolution passed.
 - `PM_TEST_HELPER=1` with `PM_HELPER_PATH` (verified byte-for-byte against
   the installed `/usr/libexec/process-manager/helper`) and
   `scripts/tests/helper-smoke.sh` (real helper over protocol v2 through the
